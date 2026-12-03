@@ -40,7 +40,7 @@ class PointerEngine {
     var onHoldEnded: ((x: Float, y: Float, totalDx: Float, totalDy: Float, isCancel: Boolean) -> Unit)? = null
 
     // Callbacks mode MOUSE
-    var onMouseHoverMoved: ((Float, Float) -> Unit)? = null
+    var onMouseHoverMoved: ((x: Float, y: Float, reason: String) -> Unit)? = null
     var onMouseLeftClick: ((Float, Float) -> Unit)? = null
     var onMouseRightClick: ((Float, Float) -> Unit)? = null
     var onMouseDragStarted: ((x: Float, y: Float, button: Int) -> Unit)? = null
@@ -87,9 +87,23 @@ class PointerEngine {
     private var prevScrollAvgY: Float = 0f
     private var prevScrollTime: Long = 0L
 
+    private val hoverIdleRunnable = Runnable {
+        if (mode == PointerMode.MOUSE &&
+            isFingerDown &&
+            !isHolding &&
+            !isTwoFingerScrolling &&
+            !ignoreUntilAllUp &&
+            hasCrossedSlopInMouseTouch
+        ) {
+            onMouseHoverMoved?.invoke(pointerX, pointerY, "jariBerhenti")
+        }
+    }
+
     private val holdRunnable = Runnable {
         if (mode == PointerMode.MOUSE) {
             if (isFingerDown && !isHolding && !isTwoFingerScrolling) {
+                cancelPendingHoverIdle()
+                hasCrossedSlopInMouseTouch = false
                 isHolding = true
                 val btn = if (isSecondTap) MotionEvent.BUTTON_SECONDARY else MotionEvent.BUTTON_PRIMARY
                 activeMouseButton = btn
@@ -134,6 +148,7 @@ class PointerEngine {
     fun forceReleaseActiveGesture(isCancel: Boolean = true) {
         cancelPendingHold()
         cancelPendingSingleTap()
+        cancelPendingHoverIdle()
 
         val wasHolding = isHolding
         val prevMode = mode
@@ -155,6 +170,7 @@ class PointerEngine {
     fun cancelAll() {
         cancelPendingHold()
         cancelPendingSingleTap()
+        cancelPendingHoverIdle()
         resetTouchState()
     }
 
@@ -181,6 +197,16 @@ class PointerEngine {
             mainHandler?.removeCallbacks(runnable)
         }
         pendingSingleTapRunnable = null
+    }
+
+    private fun cancelPendingHoverIdle() {
+        mainHandler?.removeCallbacks(hoverIdleRunnable)
+    }
+
+    private fun scheduleHoverIdle() {
+        val handler = mainHandler ?: return
+        handler.removeCallbacks(hoverIdleRunnable)
+        handler.postDelayed(hoverIdleRunnable, PointerConfig.hoverIdleMs)
     }
 
     /**
@@ -312,6 +338,7 @@ class PointerEngine {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 cancelPendingHold()
+                cancelPendingHoverIdle()
                 val hasPendingTap = (pendingSingleTapRunnable != null)
                 cancelPendingSingleTap()
 
@@ -342,9 +369,11 @@ class PointerEngine {
             MotionEvent.ACTION_POINTER_DOWN -> {
                 // Saat dua jari menyentuh, batalkan ketukan yang menunggu
                 cancelPendingSingleTap()
+                cancelPendingHoverIdle()
 
                 if (!isHolding && event.pointerCount >= 2) {
                     cancelPendingHold()
+                    hasCrossedSlopInMouseTouch = false
                     isFingerDown = false
                     isSecondTap = false
                     ignoreUntilAllUp = false
@@ -423,9 +452,13 @@ class PointerEngine {
                         onPositionChanged?.invoke(pointerX, pointerY)
                         if (isHolding && activeMouseButton != 0) {
                             onMouseDragMoved?.invoke(pointerX, pointerY, activeMouseButton)
-                        } else if (hasCrossedSlopInMouseTouch) {
-                            onMouseHoverMoved?.invoke(pointerX, pointerY)
                         }
+                    }
+
+                    if (!isHolding && !isTwoFingerScrolling && hasCrossedSlopInMouseTouch) {
+                        scheduleHoverIdle()
+                    } else {
+                        cancelPendingHoverIdle()
                     }
                 }
             }
@@ -456,6 +489,9 @@ class PointerEngine {
 
             MotionEvent.ACTION_UP -> {
                 cancelPendingHold()
+                cancelPendingHoverIdle()
+                val crossedSlop = hasCrossedSlopInMouseTouch
+                hasCrossedSlopInMouseTouch = false
                 if (isTwoFingerScrolling || ignoreUntilAllUp) {
                     isTwoFingerScrolling = false
                     ignoreUntilAllUp = false
@@ -518,6 +554,8 @@ class PointerEngine {
                         } else {
                             runnable.run()
                         }
+                    } else if (crossedSlop) {
+                        onMouseHoverMoved?.invoke(pointerX, pointerY, "jariDiangkat")
                     }
                 }
                 onTouchGestureFinished?.invoke()
@@ -526,6 +564,7 @@ class PointerEngine {
             MotionEvent.ACTION_CANCEL -> {
                 cancelPendingHold()
                 cancelPendingSingleTap()
+                cancelPendingHoverIdle()
                 val wasHolding = isHolding
                 val btn = activeMouseButton
                 resetTouchState()

@@ -147,7 +147,7 @@ class PointerService : Service() {
         ) : GestureCommand()
 
         // Mode MOUSE
-        data class MouseHoverMove(val x: Float, val y: Float) : GestureCommand()
+        data class MouseHoverMove(val x: Float, val y: Float, val reason: String) : GestureCommand()
         data class MouseClick(val x: Float, val y: Float, val button: Int) : GestureCommand()
         data class MouseDragStart(val x: Float, val y: Float, val button: Int) : GestureCommand()
         data class MouseDragMove(val x: Float, val y: Float, val button: Int) : GestureCommand()
@@ -710,8 +710,8 @@ class PointerService : Service() {
         }
 
         // Gestur mode mouse: Hover, Klik Kiri/Kanan, Drag Kiri/Kanan, Scroll 2 Jari
-        engine.onMouseHoverMoved = { targetX, targetY ->
-            injectionChannel.trySend(GestureCommand.MouseHoverMove(targetX, targetY))
+        engine.onMouseHoverMoved = { targetX, targetY, reason ->
+            injectionChannel.trySend(GestureCommand.MouseHoverMove(targetX, targetY, reason))
         }
 
         engine.onMouseLeftClick = { targetX, targetY ->
@@ -779,7 +779,6 @@ class PointerService : Service() {
         var lastMouseDragX = 0f
         var lastMouseDragY = 0f
         var lastMouseMoveInjectTimeMs = 0L
-        var lastHoverInjectTimeMs = 0L
         var hoverEventCount = 0
 
         fun injectMouseButtonEvent(
@@ -1093,7 +1092,7 @@ class PointerService : Service() {
                     // ==========================================
 
                     is GestureCommand.MouseHoverMove -> {
-                        var latestHover = cmd
+                        var latestHover: GestureCommand.MouseHoverMove = cmd
                         while (true) {
                             val queued = injectionChannel.tryReceive().getOrNull() ?: break
                             if (queued is GestureCommand.MouseHoverMove) {
@@ -1104,25 +1103,22 @@ class PointerService : Service() {
                             }
                         }
 
-                        val elapsed = SystemClock.uptimeMillis() - lastHoverInjectTimeMs
-                        if (elapsed < 16L) {
-                            delay(16L - elapsed)
-                            while (nextCmd == null) {
-                                val queued = injectionChannel.tryReceive().getOrNull() ?: break
-                                if (queued is GestureCommand.MouseHoverMove) {
-                                    latestHover = queued
-                                } else {
-                                    nextCmd = queued
-                                    break
-                                }
-                            }
-                        }
-
-                        if (isZoneTouchable && lastZoneRestoredTimeMs > 0L) {
+                        while (!isServiceDestroyed) {
                             val now = SystemClock.uptimeMillis()
-                            val readyAfterRestore = lastZoneRestoredTimeMs + POST_RESTORE_INJECT_DELAY_MS
-                            if (now < readyAfterRestore && !isServiceDestroyed) {
-                                delay(readyAfterRestore - now)
+                            val holeTime = touchZoneView?.lastHoleUpdatedTimeMs ?: 0L
+                            val readyAfterHole = if (holeTime > 0L) {
+                                holeTime + PointerConfig.holeSettleMs
+                            } else {
+                                0L
+                            }
+                            val readyAfterRestore = if (isZoneTouchable && lastZoneRestoredTimeMs > 0L) {
+                                lastZoneRestoredTimeMs + POST_RESTORE_INJECT_DELAY_MS
+                            } else {
+                                0L
+                            }
+                            val targetTime = maxOf(readyAfterHole, readyAfterRestore)
+                            if (now < targetTime) {
+                                delay(targetTime - now)
                                 while (nextCmd == null) {
                                     val queued = injectionChannel.tryReceive().getOrNull() ?: break
                                     if (queued is GestureCommand.MouseHoverMove) {
@@ -1132,7 +1128,18 @@ class PointerService : Service() {
                                         break
                                     }
                                 }
+                            } else {
+                                break
                             }
+                        }
+
+                        if (isServiceDestroyed ||
+                            activeMouseButton != 0 ||
+                            engine.isHolding ||
+                            nextCmd is GestureCommand.MouseDragStart ||
+                            nextCmd is GestureCommand.MouseScroll
+                        ) {
+                            continue
                         }
 
                         val event = EventInjector.createMouseHoverEvent(
@@ -1143,15 +1150,23 @@ class PointerService : Service() {
                         val res = EventInjector.injectEvent(event, logResult = false)
                         event.recycle()
                         val hoverNow = SystemClock.uptimeMillis()
-                        lastHoverInjectTimeMs = hoverNow
+                        val holeTimeAtInject = touchZoneView?.lastHoleUpdatedTimeMs ?: 0L
+                        val sinceHoleMs = if (holeTimeAtInject > 0L) {
+                            "${(hoverNow - holeTimeAtInject).coerceAtLeast(0L)} ms"
+                        } else {
+                            "belum"
+                        }
 
                         hoverEventCount++
-                        recordMouseInjection(MotionEvent.actionToString(MotionEvent.ACTION_HOVER_MOVE), hoverNow)
+                        recordMouseInjection(
+                            "${MotionEvent.actionToString(MotionEvent.ACTION_HOVER_MOVE)} (${latestHover.reason})",
+                            hoverNow
+                        )
                         Logger.log(
                             "Mouse",
                             "Mouse: ${MotionEvent.actionToString(MotionEvent.ACTION_HOVER_MOVE)} #$hoverEventCount " +
-                                "(${latestHover.x.toInt()}, ${latestHover.y.toInt()}) -> Sukses=${res.success} | " +
-                                "sejak DOWN=${formatSinceDownMs(hoverNow)}"
+                                "alasan=${latestHover.reason} (${latestHover.x.toInt()}, ${latestHover.y.toInt()}) -> Sukses=${res.success} | " +
+                                "sejakLubang=$sinceHoleMs | sejak DOWN=${formatSinceDownMs(hoverNow)}"
                         )
                     }
 

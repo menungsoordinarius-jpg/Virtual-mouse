@@ -36,6 +36,12 @@ object PointerConfig {
     /** Jendela waktu ketukan kedua untuk double tap / klik kanan (ms) */
     const val doubleTapWindowMs: Long = 250L
 
+    /** Jeda jari diam sebelum menyuntikkan ACTION_HOVER_MOVE di mode mouse (ms) */
+    const val hoverIdleMs: Long = 80L
+
+    /** Jeda minimum setelah pembaruan lubang terakhir sebelum menyuntikkan ACTION_HOVER_MOVE (ms) */
+    const val holeSettleMs: Long = 60L
+
     /** Jarak geser vertikal (px) per 1 notch scroll */
     const val scrollPxPerNotch: Float = 40f
 
