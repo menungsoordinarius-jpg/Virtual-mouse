@@ -12,6 +12,7 @@ import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.os.Build
+import android.os.Debug
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -32,9 +33,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import rikka.shizuku.Shizuku
+import java.util.Locale
 
 /**
  * Foreground Service untuk mengelola jendela kursor virtual dan zona sentuh layar penuh.
@@ -99,6 +102,161 @@ class PointerService : Service() {
     private var gestureLastRealtimeHoverTimeMs: Long = 0L
     private var zoneDisabledByNoHole: Boolean = false
     private var zoneDisabledByMouseTouch: Boolean = false
+
+    private class GesturePerfSession {
+        @Volatile
+        var actionUpTimeMs: Long = 0L
+
+        @Volatile
+        var flagReleaseMs: Long = -1L
+
+        private var injectCount: Int = 0
+        private var injectTotalNs: Long = 0L
+        private var injectMaxNs: Long = 0L
+        private var injectOver8MsCount: Int = 0
+        private var injectThreadName: String? = null
+
+        private var handlerDelayCount: Int = 0
+        private var handlerDelayTotalMs: Long = 0L
+        private var handlerDelayMaxMs: Long = 0L
+
+        private var mainTickCount: Int = 0
+        private var mainTickTotalLagMs: Long = 0L
+        private var mainTickMaxLagMs: Long = 0L
+        private var mainTickOver50MsCount: Int = 0
+
+        @Synchronized
+        fun recordInject(durationNs: Long, threadName: String) {
+            injectCount++
+            injectTotalNs += durationNs
+            if (durationNs > injectMaxNs) {
+                injectMaxNs = durationNs
+            }
+            if (durationNs > 8_000_000L) {
+                injectOver8MsCount++
+            }
+            if (injectThreadName == null) {
+                injectThreadName = threadName
+            }
+        }
+
+        @Synchronized
+        fun recordHandlerDelay(delayMs: Long) {
+            val clamped = delayMs.coerceAtLeast(0L)
+            handlerDelayCount++
+            handlerDelayTotalMs += clamped
+            if (clamped > handlerDelayMaxMs) {
+                handlerDelayMaxMs = clamped
+            }
+        }
+
+        @Synchronized
+        fun recordMainTick(lagMs: Long) {
+            val clamped = lagMs.coerceAtLeast(0L)
+            mainTickCount++
+            mainTickTotalLagMs += clamped
+            if (clamped > mainTickMaxLagMs) {
+                mainTickMaxLagMs = clamped
+            }
+            if (clamped > 50L) {
+                mainTickOver50MsCount++
+            }
+        }
+
+        @Synchronized
+        fun formatPerfSummary(): String {
+            val avgInjectMs = if (injectCount > 0) (injectTotalNs / 1_000_000.0) / injectCount else 0.0
+            val maxInjectMs = if (injectCount > 0) injectMaxNs / 1_000_000.0 else 0.0
+            val threadLabel = injectThreadName ?: "-"
+            val avgHandlerMs = if (handlerDelayCount > 0) handlerDelayTotalMs.toDouble() / handlerDelayCount else 0.0
+            val maxHandlerMs = if (handlerDelayCount > 0) handlerDelayMaxMs else 0L
+            val avgMainMs = if (mainTickCount > 0) mainTickTotalLagMs.toDouble() / mainTickCount else 0.0
+            val maxMainMs = if (mainTickCount > 0) mainTickMaxLagMs else 0L
+            val flagReleaseStr = if (flagReleaseMs >= 0L) "$flagReleaseMs ms" else "-"
+            return String.format(
+                Locale.US,
+                "suntik=%d %.2f/%.2fms/%d thread=%s | handlerTelat %.2f/%dms | threadUtamaTelat %.2f/%dms/%d | lepasFlag=%s",
+                injectCount,
+                avgInjectMs,
+                maxInjectMs,
+                injectOver8MsCount,
+                threadLabel,
+                avgHandlerMs,
+                maxHandlerMs,
+                avgMainMs,
+                maxMainMs,
+                mainTickOver50MsCount,
+                flagReleaseStr
+            )
+        }
+    }
+
+    @Volatile
+    private var activeGesturePerfSession: GesturePerfSession? = null
+
+    @Volatile
+    private var pendingFlagReleasePerfSession: GesturePerfSession? = null
+
+    private val mainHeartbeatHandler = Handler(Looper.getMainLooper())
+    private var isHeartbeatRunning: Boolean = false
+    private var nextHeartbeatScheduledAtMs: Long = 0L
+    private var initialGcCount: Long? = null
+
+    private val mainHeartbeatRunnable: Runnable = object : Runnable {
+        override fun run() {
+            if (!isHeartbeatRunning || isServiceDestroyed) return
+            val now = SystemClock.uptimeMillis()
+            val scheduledAt = nextHeartbeatScheduledAtMs
+            if (scheduledAt > 0L) {
+                activeGesturePerfSession?.recordMainTick((now - scheduledAt).coerceAtLeast(0L))
+            }
+            nextHeartbeatScheduledAtMs = now + 16L
+            mainHeartbeatHandler.postDelayed(this, 16L)
+        }
+    }
+
+    private fun readArtGcCount(): Long? {
+        return try {
+            Debug.getRuntimeStat("art.gc.gc-count")?.toLongOrNull()
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun startMainHeartbeat() {
+        if (isHeartbeatRunning || isServiceDestroyed) return
+        isHeartbeatRunning = true
+        nextHeartbeatScheduledAtMs = SystemClock.uptimeMillis() + 16L
+        mainHeartbeatHandler.postDelayed(mainHeartbeatRunnable, 16L)
+    }
+
+    private fun stopMainHeartbeat() {
+        isHeartbeatRunning = false
+        nextHeartbeatScheduledAtMs = 0L
+        mainHeartbeatHandler.removeCallbacks(mainHeartbeatRunnable)
+    }
+
+    private fun startPeriodicMemoryAndGcMonitor() {
+        serviceScope.launch(Dispatchers.Default) {
+            while (isActive && !isServiceDestroyed) {
+                delay(10_000L)
+                if (isServiceDestroyed) break
+                val runtime = Runtime.getRuntime()
+                val usedMb = (runtime.totalMemory() - runtime.freeMemory()) / (1024.0 * 1024.0)
+                val currentGc = readArtGcCount()
+                val baseGc = initialGcCount
+                val gcLabel = if (currentGc != null && baseGc != null) {
+                    "${(currentGc - baseGc).coerceAtLeast(0L)}"
+                } else {
+                    "n/a"
+                }
+                Logger.log(
+                    "Perf",
+                    String.format(Locale.US, "Memori=%.2f MB | GC sejak mulai=%s", usedMb, gcLabel)
+                )
+            }
+        }
+    }
 
     private fun formatSinceDownMs(nowMs: Long = SystemClock.uptimeMillis()): String {
         val downMs = lastTouchDownTimeMs
@@ -173,7 +331,10 @@ class PointerService : Service() {
         ) : GestureCommand()
 
         // Mode MOUSE
-        data class MouseBeginGesture(val hoverRealtimeOn: Boolean) : GestureCommand()
+        data class MouseBeginGesture(
+            val hoverRealtimeOn: Boolean,
+            val perfSession: GesturePerfSession
+        ) : GestureCommand()
         data class MouseHoverMove(
             val x: Float,
             val y: Float,
@@ -185,7 +346,10 @@ class PointerService : Service() {
             val y: Float,
             val releaseDelayMs: Long
         ) : GestureCommand()
-        data class MouseEndGestureSummary(val isCancel: Boolean) : GestureCommand()
+        data class MouseEndGestureSummary(
+            val isCancel: Boolean,
+            val perfSession: GesturePerfSession?
+        ) : GestureCommand()
         data class MouseClick(val x: Float, val y: Float, val button: Int) : GestureCommand()
         data class MouseDragStart(val x: Float, val y: Float, val button: Int) : GestureCommand()
         data class MouseDragMove(val x: Float, val y: Float, val button: Int) : GestureCommand()
@@ -276,6 +440,10 @@ class PointerService : Service() {
 
         BackendSelector.evaluate()
         updateCursorBackendReady()
+
+        initialGcCount = readArtGcCount()
+        startMainHeartbeat()
+        startPeriodicMemoryAndGcMonitor()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -329,6 +497,7 @@ class PointerService : Service() {
             removeShizukuListeners()
             displayManager?.unregisterDisplayListener(displayListener)
         } finally {
+            stopMainHeartbeat()
             restoreZoneTouchableOnCleanup(logIfMouseWasDisabled = true)
             mainHandler.removeCallbacksAndMessages(null)
             serviceScope.cancel()
@@ -607,12 +776,23 @@ class PointerService : Service() {
                 lastTouchDownTimeMs = downMs
                 gestureFlagSetTimeMs = 0L
                 gestureLastRealtimeHoverTimeMs = 0L
+                val session = GesturePerfSession()
+                activeGesturePerfSession = session
                 val hoverRtEnabled = HoverRealtimeSettings.read(this@PointerService)
                 val isMouse = PointerModeController.mode.value == PointerMode.MOUSE
                 gestureHoverRealtimeOn = isMouse && hoverRtEnabled
                 engine.setHoverRealtimeForGesture(hoverRtEnabled)
                 if (isMouse) {
-                    injectionChannel.trySend(GestureCommand.MouseBeginGesture(hoverRtEnabled))
+                    injectionChannel.trySend(GestureCommand.MouseBeginGesture(hoverRtEnabled, session))
+                }
+            }
+            onTouchUpTimestamp = { upMs ->
+                activeGesturePerfSession?.actionUpTimeMs = upMs
+            }
+            onNormalGesturePerfEnd = {
+                val session = activeGesturePerfSession
+                if (session != null) {
+                    Logger.log("Perf", session.formatPerfSummary())
                 }
             }
             cancelDiagnosticsProvider = { nowUptime ->
@@ -714,6 +894,8 @@ class PointerService : Service() {
             view.isZoneNotTouchableProvider = null
             view.zoneLayoutFlagsProvider = null
             view.onTouchDownTimestamp = null
+            view.onTouchUpTimestamp = null
+            view.onNormalGesturePerfEnd = null
             view.cancelDiagnosticsProvider = null
             view.cancelHoverRealtimeDiagProvider = null
             try {
@@ -816,7 +998,13 @@ class PointerService : Service() {
         }
 
         engine.onMouseGestureEndedForSummary = { isCancel ->
-            injectionChannel.trySend(GestureCommand.MouseEndGestureSummary(isCancel))
+            injectionChannel.trySend(
+                GestureCommand.MouseEndGestureSummary(isCancel, activeGesturePerfSession)
+            )
+        }
+
+        engine.onRealtimeHoverHandlerDelay = { delayMs ->
+            activeGesturePerfSession?.recordHandlerDelay(delayMs)
         }
 
         engine.onMouseLeftClick = { targetX, targetY ->
@@ -887,6 +1075,7 @@ class PointerService : Service() {
         var hoverEventCount = 0
         var queueGestureHoverCount = 0
         var queueGestureHoverRealtimeOn = false
+        var currentQueuePerfSession: GesturePerfSession? = null
 
         fun injectMouseButtonEvent(
             action: Int,
@@ -908,7 +1097,13 @@ class PointerService : Service() {
                 downTime = downTime,
                 eventTime = eventTime
             )
-            val result = EventInjector.injectEvent(event, logResult = logInjector)
+            val injectStartNs = System.nanoTime()
+            val result = try {
+                EventInjector.injectEvent(event, logResult = logInjector)
+            } finally {
+                val injectDurationNs = System.nanoTime() - injectStartNs
+                currentQueuePerfSession?.recordInject(injectDurationNs, Thread.currentThread().name)
+            }
             event.recycle()
             val injectNow = SystemClock.uptimeMillis()
             val actionName = MotionEvent.actionToString(action)
@@ -1201,6 +1396,7 @@ class PointerService : Service() {
                     is GestureCommand.MouseBeginGesture -> {
                         queueGestureHoverCount = 0
                         queueGestureHoverRealtimeOn = cmd.hoverRealtimeOn
+                        currentQueuePerfSession = cmd.perfSession
                     }
 
                     is GestureCommand.MouseHoverMove -> {
@@ -1273,7 +1469,13 @@ class PointerService : Service() {
                             x = latestHover.x,
                             y = latestHover.y
                         )
-                        val res = EventInjector.injectEvent(event, logResult = false)
+                        val injectStartNs = System.nanoTime()
+                        val res = try {
+                            EventInjector.injectEvent(event, logResult = false)
+                        } finally {
+                            val injectDurationNs = System.nanoTime() - injectStartNs
+                            currentQueuePerfSession?.recordInject(injectDurationNs, Thread.currentThread().name)
+                        }
                         event.recycle()
                         val hoverNow = SystemClock.uptimeMillis()
                         val holeTimeAtInject = touchZoneView?.lastHoleUpdatedTimeMs ?: 0L
@@ -1299,6 +1501,8 @@ class PointerService : Service() {
                     }
 
                     is GestureCommand.MouseRealtimeHoverEnd -> {
+                        val perfSession = currentQueuePerfSession
+                        var releaseScheduledAtMs = 0L
                         try {
                             if (!isServiceDestroyed && activeMouseButton == 0 && !engine.isHolding) {
                                 val flagTime = gestureFlagSetTimeMs
@@ -1315,7 +1519,13 @@ class PointerService : Service() {
                                     x = cmd.x,
                                     y = cmd.y
                                 )
-                                val res = EventInjector.injectEvent(event, logResult = false)
+                                val injectStartNs = System.nanoTime()
+                                val res = try {
+                                    EventInjector.injectEvent(event, logResult = false)
+                                } finally {
+                                    val injectDurationNs = System.nanoTime() - injectStartNs
+                                    perfSession?.recordInject(injectDurationNs, Thread.currentThread().name)
+                                }
                                 event.recycle()
                                 val hoverNow = SystemClock.uptimeMillis()
                                 val holeTimeAtInject = touchZoneView?.lastHoleUpdatedTimeMs ?: 0L
@@ -1340,10 +1550,17 @@ class PointerService : Service() {
                                 )
                             }
                             if (!isServiceDestroyed && cmd.releaseDelayMs > 0L) {
+                                releaseScheduledAtMs = SystemClock.uptimeMillis() + cmd.releaseDelayMs
                                 delay(cmd.releaseDelayMs)
                             }
                         } finally {
                             withContext(NonCancellable + Dispatchers.Main) {
+                                if (releaseScheduledAtMs > 0L) {
+                                    perfSession?.recordHandlerDelay(
+                                        (SystemClock.uptimeMillis() - releaseScheduledAtMs).coerceAtLeast(0L)
+                                    )
+                                }
+                                pendingFlagReleasePerfSession = perfSession
                                 handleMouseTouchZoneTouchable(
                                     touchable = true,
                                     reason = "akhir hover real-time"
@@ -1359,6 +1576,10 @@ class PointerService : Service() {
                                 "cancel=${if (cmd.isCancel) "ya" else "tidak"} | " +
                                 "hoverRealtime=${if (queueGestureHoverRealtimeOn) "NYALA" else "MATI"}"
                         )
+                        val summarySession = cmd.perfSession ?: currentQueuePerfSession
+                        if (summarySession != null) {
+                            Logger.log("Perf", summarySession.formatPerfSummary())
+                        }
                     }
 
                     is GestureCommand.MouseClick -> {
@@ -1632,6 +1853,9 @@ class PointerService : Service() {
         val currentlyTouchable = isZoneTouchable &&
             ((lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) == 0)
         if (currentlyTouchable == touchable) {
+            if (touchable) {
+                pendingFlagReleasePerfSession = null
+            }
             return
         }
 
@@ -1645,12 +1869,21 @@ class PointerService : Service() {
             timedUpdateViewLayout(wm, view, lp, "zona", "applyZoneTouchableOnMain(touchable=$touchable)")
             isZoneTouchable = touchable
             if (touchable) {
-                lastZoneRestoredTimeMs = SystemClock.uptimeMillis()
+                val restoredAtMs = SystemClock.uptimeMillis()
+                lastZoneRestoredTimeMs = restoredAtMs
+                val session = pendingFlagReleasePerfSession ?: activeGesturePerfSession
+                if (session != null && session.actionUpTimeMs > 0L && session.flagReleaseMs < 0L) {
+                    session.flagReleaseMs = (restoredAtMs - session.actionUpTimeMs).coerceAtLeast(0L)
+                }
+                pendingFlagReleasePerfSession = null
             }
             if (logMessage != null) {
                 Logger.log(logTag, logMessage)
             }
         } catch (t: Throwable) {
+            if (touchable) {
+                pendingFlagReleasePerfSession = null
+            }
             Logger.log(logTag, "Gagal mengubah status sentuh zona: ${t.message}")
         }
     }

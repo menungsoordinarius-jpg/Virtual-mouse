@@ -2,6 +2,7 @@ package com.sanny.pointertest
 
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.MotionEvent
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -44,6 +45,7 @@ class PointerEngine {
     var onMouseRealtimeHoverTick: ((x: Float, y: Float) -> Unit)? = null
     var onMouseRealtimeHoverEnd: ((x: Float, y: Float) -> Unit)? = null
     var onMouseGestureEndedForSummary: ((isCancel: Boolean) -> Unit)? = null
+    var onRealtimeHoverHandlerDelay: ((delayMs: Long) -> Unit)? = null
     var onMouseLeftClick: ((Float, Float) -> Unit)? = null
     var onMouseRightClick: ((Float, Float) -> Unit)? = null
     var onMouseDragStarted: ((x: Float, y: Float, button: Int) -> Unit)? = null
@@ -88,6 +90,8 @@ class PointerEngine {
     private var realtimeHoverLoopRunning: Boolean = false
     private var lastRealtimeHoverSentX: Float = Float.NaN
     private var lastRealtimeHoverSentY: Float = Float.NaN
+    private var realtimeHoverStartScheduledAtMs: Long = 0L
+    private var realtimeHoverTickScheduledAtMs: Long = 0L
 
     // State scroll 2 jari mode MOUSE
     private var isTwoFingerScrolling: Boolean = false
@@ -111,6 +115,11 @@ class PointerEngine {
 
     private val realtimeHoverTickRunnable: Runnable = object : Runnable {
         override fun run() {
+            val scheduledAt = realtimeHoverTickScheduledAtMs
+            realtimeHoverTickScheduledAtMs = 0L
+            if (scheduledAt > 0L) {
+                onRealtimeHoverHandlerDelay?.invoke((SystemClock.uptimeMillis() - scheduledAt).coerceAtLeast(0L))
+            }
             if (mode != PointerMode.MOUSE ||
                 !hoverRealtimeForGesture ||
                 !realtimeHoverFlagSet ||
@@ -128,11 +137,17 @@ class PointerEngine {
                 lastRealtimeHoverSentY = pointerY
                 onMouseRealtimeHoverTick?.invoke(pointerX, pointerY)
             }
+            realtimeHoverTickScheduledAtMs = SystemClock.uptimeMillis() + PointerConfig.hoverIntervalMs
             mainHandler?.postDelayed(this, PointerConfig.hoverIntervalMs)
         }
     }
 
     private val realtimeHoverStartRunnable = Runnable {
+        val scheduledAt = realtimeHoverStartScheduledAtMs
+        realtimeHoverStartScheduledAtMs = 0L
+        if (scheduledAt > 0L) {
+            onRealtimeHoverHandlerDelay?.invoke((SystemClock.uptimeMillis() - scheduledAt).coerceAtLeast(0L))
+        }
         if (mode == PointerMode.MOUSE &&
             hoverRealtimeForGesture &&
             realtimeHoverFlagSet &&
@@ -147,6 +162,7 @@ class PointerEngine {
                 lastRealtimeHoverSentY = pointerY
                 onMouseRealtimeHoverTick?.invoke(pointerX, pointerY)
             }
+            realtimeHoverTickScheduledAtMs = SystemClock.uptimeMillis() + PointerConfig.hoverIntervalMs
             mainHandler?.postDelayed(realtimeHoverTickRunnable, PointerConfig.hoverIntervalMs)
         }
     }
@@ -279,6 +295,8 @@ class PointerEngine {
 
     private fun stopRealtimeHoverLoop() {
         realtimeHoverLoopRunning = false
+        realtimeHoverStartScheduledAtMs = 0L
+        realtimeHoverTickScheduledAtMs = 0L
         mainHandler?.removeCallbacks(realtimeHoverStartRunnable)
         mainHandler?.removeCallbacks(realtimeHoverTickRunnable)
     }
@@ -522,6 +540,8 @@ class PointerEngine {
                             realtimeHoverFlagSet = true
                             onMouseNotTouchableRequired?.invoke("hoverRealtime")
                             mainHandler?.removeCallbacks(realtimeHoverStartRunnable)
+                            realtimeHoverStartScheduledAtMs =
+                                SystemClock.uptimeMillis() + PointerConfig.hoverAfterFlagDelayMs
                             mainHandler?.postDelayed(
                                 realtimeHoverStartRunnable,
                                 PointerConfig.hoverAfterFlagDelayMs

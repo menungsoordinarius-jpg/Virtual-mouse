@@ -48,6 +48,8 @@ class TouchZoneView(
     var isZoneNotTouchableProvider: (() -> Boolean)? = null
     var zoneLayoutFlagsProvider: (() -> Int)? = null
     var onTouchDownTimestamp: ((Long) -> Unit)? = null
+    var onTouchUpTimestamp: ((Long) -> Unit)? = null
+    var onNormalGesturePerfEnd: (() -> Unit)? = null
     var cancelDiagnosticsProvider: ((Long) -> String)? = null
     var cancelHoverRealtimeDiagProvider: ((Long) -> String?)? = null
 
@@ -471,6 +473,9 @@ class TouchZoneView(
                     }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (actionMasked == MotionEvent.ACTION_UP) {
+                        onTouchUpTimestamp?.invoke(SystemClock.uptimeMillis())
+                    }
                     if (isTrackingGesture) {
                         gestureEventCount++
                         completedTrackedGesture = true
@@ -537,6 +542,9 @@ class TouchZoneView(
                     isTrackingGesture = false
                     gestureEventCount = 0
                     gestureMoveCount = 0
+                }
+                if (engine.mode == PointerMode.NORMAL) {
+                    onNormalGesturePerfEnd?.invoke()
                 }
             }
         }
