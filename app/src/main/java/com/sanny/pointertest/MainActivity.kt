@@ -36,6 +36,7 @@ class MainActivity : AppCompatActivity() {
     private var countdownJob: Job? = null
     private val SHIZUKU_REQ_CODE = 1001
     private var isUpdatingMouseModeSwitch = false
+    private var isUpdatingHoverRealtimeSwitch = false
 
     private val overlayPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -104,6 +105,7 @@ class MainActivity : AppCompatActivity() {
         updateShizukuStatus()
         updateOverlayButtonText()
         updateAccessibilityStatus()
+        updateHoverRealtimeSwitch(HoverRealtimeSettings.read(this))
     }
 
     override fun onDestroy() {
@@ -253,6 +255,12 @@ class MainActivity : AppCompatActivity() {
                 updateMouseModeSwitch(PointerModeController.mode.value)
             }
         }
+
+        updateHoverRealtimeSwitch(HoverRealtimeSettings.read(this))
+        binding.switchHoverRealtime.setOnCheckedChangeListener { _, isChecked ->
+            if (isUpdatingHoverRealtimeSwitch) return@setOnCheckedChangeListener
+            HoverRealtimeSettings.set(this, isChecked)
+        }
     }
 
     private fun startPointer() {
@@ -350,12 +358,24 @@ class MainActivity : AppCompatActivity() {
                 updateMouseModeSwitch(mode)
             }
         }
+
+        lifecycleScope.launch {
+            HoverRealtimeSettings.hoverRealtime.collect { enabled ->
+                updateHoverRealtimeSwitch(enabled)
+            }
+        }
     }
 
     private fun updateMouseModeSwitch(mode: PointerMode) {
         isUpdatingMouseModeSwitch = true
         binding.switchMouseMode.isChecked = (mode == PointerMode.MOUSE)
         isUpdatingMouseModeSwitch = false
+    }
+
+    private fun updateHoverRealtimeSwitch(enabled: Boolean) {
+        isUpdatingHoverRealtimeSwitch = true
+        binding.switchHoverRealtime.isChecked = enabled
+        isUpdatingHoverRealtimeSwitch = false
     }
 
     private fun updateBackendStatusDisplay(backend: InputBackend?) {

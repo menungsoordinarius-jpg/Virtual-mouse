@@ -49,6 +49,7 @@ class TouchZoneView(
     var zoneLayoutFlagsProvider: (() -> Int)? = null
     var onTouchDownTimestamp: ((Long) -> Unit)? = null
     var cancelDiagnosticsProvider: ((Long) -> String)? = null
+    var cancelHoverRealtimeDiagProvider: ((Long) -> String?)? = null
 
     private var holePointerX: Float = engine.pointerX
     private var holePointerY: Float = engine.pointerY
@@ -421,9 +422,13 @@ class TouchZoneView(
                     "jari=($fingerX,$fingerY) $holePositionLabel lubang=[${activeHoleRect.left},${activeHoleRect.top}-${activeHoleRect.right},${activeHoleRect.bottom}] | " +
                     "sejakLubang=$sinceHoleMs | $serviceDiag"
             )
+            cancelHoverRealtimeDiagProvider?.invoke(nowUptime)?.let { hoverRtDiag ->
+                Logger.log("TouchZone", hoverRtDiag)
+            }
         }
 
         var completedTrackedGesture = false
+        var deferRestoreOnUp = false
         return try {
             when (actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -471,7 +476,10 @@ class TouchZoneView(
                         completedTrackedGesture = true
                     }
                     flushPendingHoleUpdate()
-                    onMouseTouchRestoreRequest?.invoke()
+                    deferRestoreOnUp = (actionMasked == MotionEvent.ACTION_UP) && engine.willDeferFlagRestoreOnUp()
+                    if (!deferRestoreOnUp) {
+                        onMouseTouchRestoreRequest?.invoke()
+                    }
                 }
                 else -> {
                     if (isTrackingGesture) {
@@ -479,10 +487,17 @@ class TouchZoneView(
                     }
                 }
             }
-            engine.onTouchEvent(event)
+            try {
+                engine.onTouchEvent(event)
+            } catch (t: Throwable) {
+                deferRestoreOnUp = false
+                throw t
+            }
         } finally {
             if (actionMasked == MotionEvent.ACTION_UP || actionMasked == MotionEvent.ACTION_CANCEL) {
-                onMouseTouchRestoreRequest?.invoke()
+                if (actionMasked == MotionEvent.ACTION_CANCEL || !deferRestoreOnUp) {
+                    onMouseTouchRestoreRequest?.invoke()
+                }
                 if (completedTrackedGesture) {
                     val durationMs = (event.eventTime - gestureDownTimeMs).coerceAtLeast(0L)
                     val endActionLabel = if (actionMasked == MotionEvent.ACTION_CANCEL) "CANCEL" else "UP"

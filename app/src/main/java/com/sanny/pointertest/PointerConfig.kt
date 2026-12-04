@@ -42,6 +42,15 @@ object PointerConfig {
     /** Jeda minimum setelah pembaruan lubang terakhir sebelum menyuntikkan ACTION_HOVER_MOVE (ms) */
     const val holeSettleMs: Long = 60L
 
+    /** Jeda setelah flag NOT_TOUCHABLE dipasang sebelum suntikan hover real-time pertama (ms) */
+    const val hoverAfterFlagDelayMs: Long = 100L
+
+    /** Interval penyuntikan ACTION_HOVER_MOVE saat opsi hover real-time menyala (ms) */
+    const val hoverIntervalMs: Long = 20L
+
+    /** Jeda setelah hover terakhir pada ACTION_UP sebelum melepas flag NOT_TOUCHABLE (ms) */
+    const val flagReleaseDelayMs: Long = 50L
+
     /** Jarak geser vertikal (px) per 1 notch scroll */
     const val scrollPxPerNotch: Float = 40f
 

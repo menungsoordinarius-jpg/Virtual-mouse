@@ -41,6 +41,9 @@ class PointerEngine {
 
     // Callbacks mode MOUSE
     var onMouseHoverMoved: ((x: Float, y: Float, reason: String) -> Unit)? = null
+    var onMouseRealtimeHoverTick: ((x: Float, y: Float) -> Unit)? = null
+    var onMouseRealtimeHoverEnd: ((x: Float, y: Float) -> Unit)? = null
+    var onMouseGestureEndedForSummary: ((isCancel: Boolean) -> Unit)? = null
     var onMouseLeftClick: ((Float, Float) -> Unit)? = null
     var onMouseRightClick: ((Float, Float) -> Unit)? = null
     var onMouseDragStarted: ((x: Float, y: Float, button: Int) -> Unit)? = null
@@ -79,6 +82,13 @@ class PointerEngine {
     private var activeMouseButton: Int = 0
     private var pendingSingleTapRunnable: Runnable? = null
 
+    // State opsi Hover real-time mode MOUSE
+    private var hoverRealtimeForGesture: Boolean = false
+    private var realtimeHoverFlagSet: Boolean = false
+    private var realtimeHoverLoopRunning: Boolean = false
+    private var lastRealtimeHoverSentX: Float = Float.NaN
+    private var lastRealtimeHoverSentY: Float = Float.NaN
+
     // State scroll 2 jari mode MOUSE
     private var isTwoFingerScrolling: Boolean = false
     private var ignoreUntilAllUp: Boolean = false
@@ -99,10 +109,54 @@ class PointerEngine {
         }
     }
 
+    private val realtimeHoverTickRunnable: Runnable = object : Runnable {
+        override fun run() {
+            if (mode != PointerMode.MOUSE ||
+                !hoverRealtimeForGesture ||
+                !realtimeHoverFlagSet ||
+                !realtimeHoverLoopRunning ||
+                !isFingerDown ||
+                isHolding ||
+                isTwoFingerScrolling ||
+                ignoreUntilAllUp
+            ) {
+                realtimeHoverLoopRunning = false
+                return
+            }
+            if (pointerX != lastRealtimeHoverSentX || pointerY != lastRealtimeHoverSentY) {
+                lastRealtimeHoverSentX = pointerX
+                lastRealtimeHoverSentY = pointerY
+                onMouseRealtimeHoverTick?.invoke(pointerX, pointerY)
+            }
+            mainHandler?.postDelayed(this, PointerConfig.hoverIntervalMs)
+        }
+    }
+
+    private val realtimeHoverStartRunnable = Runnable {
+        if (mode == PointerMode.MOUSE &&
+            hoverRealtimeForGesture &&
+            realtimeHoverFlagSet &&
+            isFingerDown &&
+            !isHolding &&
+            !isTwoFingerScrolling &&
+            !ignoreUntilAllUp
+        ) {
+            realtimeHoverLoopRunning = true
+            if (pointerX != lastRealtimeHoverSentX || pointerY != lastRealtimeHoverSentY) {
+                lastRealtimeHoverSentX = pointerX
+                lastRealtimeHoverSentY = pointerY
+                onMouseRealtimeHoverTick?.invoke(pointerX, pointerY)
+            }
+            mainHandler?.postDelayed(realtimeHoverTickRunnable, PointerConfig.hoverIntervalMs)
+        }
+    }
+
     private val holdRunnable = Runnable {
         if (mode == PointerMode.MOUSE) {
             if (isFingerDown && !isHolding && !isTwoFingerScrolling) {
                 cancelPendingHoverIdle()
+                stopRealtimeHoverLoop()
+                realtimeHoverFlagSet = false
                 hasCrossedSlopInMouseTouch = false
                 isHolding = true
                 val btn = if (isSecondTap) MotionEvent.BUTTON_SECONDARY else MotionEvent.BUTTON_PRIMARY
@@ -145,10 +199,25 @@ class PointerEngine {
         mode = newMode
     }
 
+    fun setHoverRealtimeForGesture(enabled: Boolean) {
+        hoverRealtimeForGesture = enabled
+    }
+
+    fun willDeferFlagRestoreOnUp(): Boolean {
+        return mode == PointerMode.MOUSE &&
+            hoverRealtimeForGesture &&
+            realtimeHoverFlagSet &&
+            !isHolding &&
+            !isTwoFingerScrolling &&
+            !ignoreUntilAllUp &&
+            isFingerDown
+    }
+
     fun forceReleaseActiveGesture(isCancel: Boolean = true) {
         cancelPendingHold()
         cancelPendingSingleTap()
         cancelPendingHoverIdle()
+        stopRealtimeHoverLoop()
 
         val wasHolding = isHolding
         val prevMode = mode
@@ -171,6 +240,7 @@ class PointerEngine {
         cancelPendingHold()
         cancelPendingSingleTap()
         cancelPendingHoverIdle()
+        stopRealtimeHoverLoop()
         resetTouchState()
     }
 
@@ -179,6 +249,10 @@ class PointerEngine {
         isHolding = false
         isSecondTap = false
         hasCrossedSlopInMouseTouch = false
+        realtimeHoverFlagSet = false
+        realtimeHoverLoopRunning = false
+        lastRealtimeHoverSentX = Float.NaN
+        lastRealtimeHoverSentY = Float.NaN
         activeMouseButton = 0
         isTwoFingerScrolling = false
         ignoreUntilAllUp = false
@@ -201,6 +275,12 @@ class PointerEngine {
 
     private fun cancelPendingHoverIdle() {
         mainHandler?.removeCallbacks(hoverIdleRunnable)
+    }
+
+    private fun stopRealtimeHoverLoop() {
+        realtimeHoverLoopRunning = false
+        mainHandler?.removeCallbacks(realtimeHoverStartRunnable)
+        mainHandler?.removeCallbacks(realtimeHoverTickRunnable)
     }
 
     private fun scheduleHoverIdle() {
@@ -339,11 +419,15 @@ class PointerEngine {
             MotionEvent.ACTION_DOWN -> {
                 cancelPendingHold()
                 cancelPendingHoverIdle()
+                stopRealtimeHoverLoop()
                 val hasPendingTap = (pendingSingleTapRunnable != null)
                 cancelPendingSingleTap()
 
                 isSecondTap = hasPendingTap
                 hasCrossedSlopInMouseTouch = false
+                realtimeHoverFlagSet = false
+                lastRealtimeHoverSentX = Float.NaN
+                lastRealtimeHoverSentY = Float.NaN
                 isFingerDown = true
                 isHolding = false
                 activeMouseButton = 0
@@ -370,6 +454,7 @@ class PointerEngine {
                 // Saat dua jari menyentuh, batalkan ketukan yang menunggu
                 cancelPendingSingleTap()
                 cancelPendingHoverIdle()
+                stopRealtimeHoverLoop()
 
                 if (!isHolding && event.pointerCount >= 2) {
                     cancelPendingHold()
@@ -433,6 +518,15 @@ class PointerEngine {
                         cancelPendingHold()
                         isSecondTap = false
                         hasCrossedSlopInMouseTouch = true
+                        if (hoverRealtimeForGesture && !realtimeHoverFlagSet) {
+                            realtimeHoverFlagSet = true
+                            onMouseNotTouchableRequired?.invoke("hoverRealtime")
+                            mainHandler?.removeCallbacks(realtimeHoverStartRunnable)
+                            mainHandler?.postDelayed(
+                                realtimeHoverStartRunnable,
+                                PointerConfig.hoverAfterFlagDelayMs
+                            )
+                        }
                     }
 
                     val speedPxPerMs = distance / dt.toFloat()
@@ -455,10 +549,12 @@ class PointerEngine {
                         }
                     }
 
-                    if (!isHolding && !isTwoFingerScrolling && hasCrossedSlopInMouseTouch) {
-                        scheduleHoverIdle()
-                    } else {
-                        cancelPendingHoverIdle()
+                    if (!hoverRealtimeForGesture) {
+                        if (!isHolding && !isTwoFingerScrolling && hasCrossedSlopInMouseTouch) {
+                            scheduleHoverIdle()
+                        } else {
+                            cancelPendingHoverIdle()
+                        }
                     }
                 }
             }
@@ -490,8 +586,13 @@ class PointerEngine {
             MotionEvent.ACTION_UP -> {
                 cancelPendingHold()
                 cancelPendingHoverIdle()
+                stopRealtimeHoverLoop()
                 val crossedSlop = hasCrossedSlopInMouseTouch
+                val wasRealtimeFlagSet = realtimeHoverFlagSet
                 hasCrossedSlopInMouseTouch = false
+                realtimeHoverFlagSet = false
+                lastRealtimeHoverSentX = Float.NaN
+                lastRealtimeHoverSentY = Float.NaN
                 if (isTwoFingerScrolling || ignoreUntilAllUp) {
                     isTwoFingerScrolling = false
                     ignoreUntilAllUp = false
@@ -500,6 +601,7 @@ class PointerEngine {
                     activeFingerPointerId = MotionEvent.INVALID_POINTER_ID
                     scrollPointerId1 = MotionEvent.INVALID_POINTER_ID
                     scrollPointerId2 = MotionEvent.INVALID_POINTER_ID
+                    onMouseGestureEndedForSummary?.invoke(false)
                     onTouchGestureFinished?.invoke()
                     return true
                 }
@@ -554,10 +656,13 @@ class PointerEngine {
                         } else {
                             runnable.run()
                         }
+                    } else if (hoverRealtimeForGesture && wasRealtimeFlagSet) {
+                        onMouseRealtimeHoverEnd?.invoke(pointerX, pointerY)
                     } else if (crossedSlop) {
                         onMouseHoverMoved?.invoke(pointerX, pointerY, "jariDiangkat")
                     }
                 }
+                onMouseGestureEndedForSummary?.invoke(false)
                 onTouchGestureFinished?.invoke()
             }
 
@@ -565,6 +670,7 @@ class PointerEngine {
                 cancelPendingHold()
                 cancelPendingSingleTap()
                 cancelPendingHoverIdle()
+                stopRealtimeHoverLoop()
                 val wasHolding = isHolding
                 val btn = activeMouseButton
                 resetTouchState()
@@ -574,6 +680,7 @@ class PointerEngine {
                     val totalDy = pointerY - holdStartPointerY
                     onMouseDragEnded?.invoke(pointerX, pointerY, totalDx, totalDy, btn, true)
                 }
+                onMouseGestureEndedForSummary?.invoke(true)
                 onTouchGestureFinished?.invoke()
             }
         }

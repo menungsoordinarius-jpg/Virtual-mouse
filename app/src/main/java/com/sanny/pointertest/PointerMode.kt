@@ -64,3 +64,43 @@ object PointerModeController {
         }
     }
 }
+
+/**
+ * Pengelola opsi "Hover real-time" untuk mode MOUSE.
+ * Disimpan di SharedPreferences dengan kunci "hoverRealtime" (boolean, default false)
+ * dan disinkronkan antara layar utama dan panel notifikasi melalui StateFlow.
+ */
+object HoverRealtimeSettings {
+    private const val PREFS_NAME = "pointer_backend_prefs"
+    const val KEY_HOVER_REALTIME = "hoverRealtime"
+
+    private val _hoverRealtime = MutableStateFlow(false)
+    val hoverRealtime: StateFlow<Boolean> = _hoverRealtime.asStateFlow()
+
+    fun read(context: Context): Boolean {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val value = prefs.getBoolean(KEY_HOVER_REALTIME, false)
+        if (_hoverRealtime.value != value) {
+            _hoverRealtime.value = value
+        }
+        return value
+    }
+
+    fun set(context: Context, enabled: Boolean): Boolean {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean(KEY_HOVER_REALTIME, enabled).apply()
+        if (_hoverRealtime.value != enabled) {
+            _hoverRealtime.value = enabled
+            Logger.log(
+                "Mouse",
+                "Opsi hover real-time: ${if (enabled) "NYALA" else "MATI"}"
+            )
+        }
+        return enabled
+    }
+
+    fun toggle(context: Context): Boolean {
+        val current = read(context)
+        return set(context, !current)
+    }
+}

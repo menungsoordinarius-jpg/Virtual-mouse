@@ -338,6 +338,28 @@
                         android:textColor="#334155"
                         android:textSize="13sp" />
 
+                    <!-- Switch Hover Real-time (Mode Mouse) -->
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/switchHoverRealtime"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:minHeight="48dp"
+                        android:tag="hover_realtime_switch"
+                        android:text="Hover real-time (mode mouse)"
+                        android:textColor="#334155"
+                        android:textSize="13sp" />
+
+                    <TextView
+                        android:id="@+id/tvHoverRealtimeHelper"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="4dp"
+                        android:layout_marginBottom="4dp"
+                        android:text="Kursor aplikasi di bawah ikut bergerak saat jari digeser. Matikan jika sentuhan terasa terputus."
+                        android:textColor="#64748B"
+                        android:textSize="11sp" />
+
                     <!-- Tombol Mulai & Hentikan Pointer -->
                     <LinearLayout
                         android:layout_width="match_parent"

@@ -46,6 +46,7 @@ class PointerService : Service() {
         const val NOTIFICATION_ID = 2001
         const val ACTION_STOP_POINTER = "com.sanny.pointertest.ACTION_STOP_POINTER"
         const val ACTION_TOGGLE_MODE = "com.sanny.pointertest.ACTION_TOGGLE_MODE"
+        const val ACTION_TOGGLE_HOVER_REALTIME = "com.sanny.pointertest.ACTION_TOGGLE_HOVER_REALTIME"
 
         private const val ZONE_NOT_TOUCHABLE_TIMEOUT_MS = 30_000L
         private const val POST_RESTORE_INJECT_DELAY_MS = 40L
@@ -90,6 +91,12 @@ class PointerService : Service() {
     private var lastMouseInjectTimeMs: Long = 0L
     @Volatile
     private var lastMouseInjectAction: String = "belum ada"
+    @Volatile
+    private var gestureHoverRealtimeOn: Boolean = false
+    @Volatile
+    private var gestureFlagSetTimeMs: Long = 0L
+    @Volatile
+    private var gestureLastRealtimeHoverTimeMs: Long = 0L
     private var zoneDisabledByNoHole: Boolean = false
     private var zoneDisabledByMouseTouch: Boolean = false
 
@@ -139,7 +146,11 @@ class PointerService : Service() {
             applyZoneTouchableOnMain(
                 touchable = true,
                 logTag = if (wasMouseTouchDisabled) "Mouse" else "Pointer",
-                logMessage = if (wasMouseTouchDisabled) "Mouse: flag NOT_TOUCHABLE dihapus (timeout 30d)" else "Zona sentuh aktif kembali"
+                logMessage = if (wasMouseTouchDisabled) {
+                    "Mouse: flag NOT_TOUCHABLE dihapus (timeout 30d) | sejak DOWN=${formatSinceDownMs()}"
+                } else {
+                    "Zona sentuh aktif kembali"
+                }
             )
         }
     }
@@ -162,7 +173,19 @@ class PointerService : Service() {
         ) : GestureCommand()
 
         // Mode MOUSE
-        data class MouseHoverMove(val x: Float, val y: Float, val reason: String) : GestureCommand()
+        data class MouseBeginGesture(val hoverRealtimeOn: Boolean) : GestureCommand()
+        data class MouseHoverMove(
+            val x: Float,
+            val y: Float,
+            val reason: String,
+            val isRealtime: Boolean = false
+        ) : GestureCommand()
+        data class MouseRealtimeHoverEnd(
+            val x: Float,
+            val y: Float,
+            val releaseDelayMs: Long
+        ) : GestureCommand()
+        data class MouseEndGestureSummary(val isCancel: Boolean) : GestureCommand()
         data class MouseClick(val x: Float, val y: Float, val button: Int) : GestureCommand()
         data class MouseDragStart(val x: Float, val y: Float, val button: Int) : GestureCommand()
         data class MouseDragMove(val x: Float, val y: Float, val button: Int) : GestureCommand()
@@ -233,6 +256,7 @@ class PointerService : Service() {
         )
 
         BackendSelector.init(applicationContext)
+        HoverRealtimeSettings.read(applicationContext)
         if (PointerModeController.mode.value == PointerMode.MOUSE && !PointerModeController.isShizukuReady()) {
             PointerModeController.forceReturnToNormalFromShizukuLoss()
         }
@@ -243,11 +267,12 @@ class PointerService : Service() {
         }
         attachOverlayWindows()
 
-        // Pantau status AccessibilityService, tinggi keyboard IME, backend, & mode pointer
+        // Pantau status AccessibilityService, tinggi keyboard IME, backend, mode pointer, & hover real-time
         observeKeyboardHeight()
         observeActiveBackend()
         observeAccessibilityConnection()
         observePointerMode()
+        observeHoverRealtime()
 
         BackendSelector.evaluate()
         updateCursorBackendReady()
@@ -267,6 +292,11 @@ class PointerService : Service() {
                     PointerMode.MOUSE
                 }
                 PointerModeController.setMode(this, target)
+                updateNotification()
+                return START_STICKY
+            }
+            ACTION_TOGGLE_HOVER_REALTIME -> {
+                HoverRealtimeSettings.toggle(this)
                 updateNotification()
                 return START_STICKY
             }
@@ -358,6 +388,8 @@ class PointerService : Service() {
         val isMouseMode = PointerModeController.mode.value == PointerMode.MOUSE
         val modeLabel = if (isMouseMode) "Mode Mouse" else "Mode Biasa"
         val toggleActionLabel = if (isMouseMode) "Mode Biasa" else "Mode Mouse"
+        val isHoverRealtime = HoverRealtimeSettings.read(this)
+        val hoverActionLabel = if (isHoverRealtime) "Hover: ON" else "Hover: OFF"
 
         val toggleModeIntent = Intent(this, PointerService::class.java).apply {
             action = ACTION_TOGGLE_MODE
@@ -369,11 +401,21 @@ class PointerService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val toggleHoverIntent = Intent(this, PointerService::class.java).apply {
+            action = ACTION_TOGGLE_HOVER_REALTIME
+        }
+        val toggleHoverPendingIntent = PendingIntent.getService(
+            this,
+            3,
+            toggleHoverIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Pointer aktif ($modeLabel)")
             .setContentText(
                 if (isMouseMode) {
-                    "Mode aktif: Mode Mouse (Shizuku)"
+                    "Mode aktif: Mode Mouse (Shizuku) | $hoverActionLabel"
                 } else {
                     "Mode aktif: Mode Biasa"
                 }
@@ -381,6 +423,7 @@ class PointerService : Service() {
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentIntent(openPendingIntent)
             .addAction(android.R.drawable.ic_menu_manage, toggleActionLabel, toggleModePendingIntent)
+            .addAction(android.R.drawable.ic_menu_compass, hoverActionLabel, toggleHoverPendingIntent)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Hentikan", stopPendingIntent)
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
@@ -562,6 +605,15 @@ class PointerService : Service() {
             }
             onTouchDownTimestamp = { downMs ->
                 lastTouchDownTimeMs = downMs
+                gestureFlagSetTimeMs = 0L
+                gestureLastRealtimeHoverTimeMs = 0L
+                val hoverRtEnabled = HoverRealtimeSettings.read(this@PointerService)
+                val isMouse = PointerModeController.mode.value == PointerMode.MOUSE
+                gestureHoverRealtimeOn = isMouse && hoverRtEnabled
+                engine.setHoverRealtimeForGesture(hoverRtEnabled)
+                if (isMouse) {
+                    injectionChannel.trySend(GestureCommand.MouseBeginGesture(hoverRtEnabled))
+                }
             }
             cancelDiagnosticsProvider = { nowUptime ->
                 val sinceCursorLayout = if (lastCursorUpdateViewLayoutMs > 0L) {
@@ -580,6 +632,23 @@ class PointerService : Service() {
                     "belum ada"
                 }
                 "sejakUpdateKursor=$sinceCursorLayout | sejakUpdateZona=$sinceZoneLayout | sejakSuntikMouse=$sinceMouseInject"
+            }
+            cancelHoverRealtimeDiagProvider = { nowUptime ->
+                if (PointerModeController.mode.value == PointerMode.MOUSE && gestureHoverRealtimeOn) {
+                    val sinceFlagMs = if (gestureFlagSetTimeMs > 0L) {
+                        "${(nowUptime - gestureFlagSetTimeMs).coerceAtLeast(0L)} ms"
+                    } else {
+                        "belum dipasang"
+                    }
+                    val sinceLastHoverMs = if (gestureLastRealtimeHoverTimeMs > 0L) {
+                        "${(nowUptime - gestureLastRealtimeHoverTimeMs).coerceAtLeast(0L)} ms"
+                    } else {
+                        "belum ada"
+                    }
+                    "Mouse CANCEL (hoverRealtime NYALA): sejakFlagDipasang=$sinceFlagMs | sejakHoverTerakhir=$sinceLastHoverMs"
+                } else {
+                    null
+                }
             }
         }
         touchZoneView = view
@@ -646,6 +715,7 @@ class PointerService : Service() {
             view.zoneLayoutFlagsProvider = null
             view.onTouchDownTimestamp = null
             view.cancelDiagnosticsProvider = null
+            view.cancelHoverRealtimeDiagProvider = null
             try {
                 wm?.removeView(view)
             } catch (_: Throwable) {}
@@ -724,7 +794,29 @@ class PointerService : Service() {
 
         // Gestur mode mouse: Hover, Klik Kiri/Kanan, Drag Kiri/Kanan, Scroll 2 Jari
         engine.onMouseHoverMoved = { targetX, targetY, reason ->
-            injectionChannel.trySend(GestureCommand.MouseHoverMove(targetX, targetY, reason))
+            injectionChannel.trySend(
+                GestureCommand.MouseHoverMove(targetX, targetY, reason, isRealtime = false)
+            )
+        }
+
+        engine.onMouseRealtimeHoverTick = { targetX, targetY ->
+            injectionChannel.trySend(
+                GestureCommand.MouseHoverMove(targetX, targetY, "hoverRealtime", isRealtime = true)
+            )
+        }
+
+        engine.onMouseRealtimeHoverEnd = { targetX, targetY ->
+            injectionChannel.trySend(
+                GestureCommand.MouseRealtimeHoverEnd(
+                    x = targetX,
+                    y = targetY,
+                    releaseDelayMs = PointerConfig.flagReleaseDelayMs
+                )
+            )
+        }
+
+        engine.onMouseGestureEndedForSummary = { isCancel ->
+            injectionChannel.trySend(GestureCommand.MouseEndGestureSummary(isCancel))
         }
 
         engine.onMouseLeftClick = { targetX, targetY ->
@@ -793,6 +885,8 @@ class PointerService : Service() {
         var lastMouseDragY = 0f
         var lastMouseMoveInjectTimeMs = 0L
         var hoverEventCount = 0
+        var queueGestureHoverCount = 0
+        var queueGestureHoverRealtimeOn = false
 
         fun injectMouseButtonEvent(
             action: Int,
@@ -1104,11 +1198,16 @@ class PointerService : Service() {
                     // Eksekusi Event Mode MOUSE (Shizuku)
                     // ==========================================
 
+                    is GestureCommand.MouseBeginGesture -> {
+                        queueGestureHoverCount = 0
+                        queueGestureHoverRealtimeOn = cmd.hoverRealtimeOn
+                    }
+
                     is GestureCommand.MouseHoverMove -> {
                         var latestHover: GestureCommand.MouseHoverMove = cmd
                         while (true) {
                             val queued = injectionChannel.tryReceive().getOrNull() ?: break
-                            if (queued is GestureCommand.MouseHoverMove) {
+                            if (queued is GestureCommand.MouseHoverMove && queued.isRealtime == latestHover.isRealtime) {
                                 latestHover = queued
                             } else {
                                 nextCmd = queued
@@ -1116,41 +1215,55 @@ class PointerService : Service() {
                             }
                         }
 
-                        while (!isServiceDestroyed) {
-                            val now = SystemClock.uptimeMillis()
-                            val holeTime = touchZoneView?.lastHoleUpdatedTimeMs ?: 0L
-                            val readyAfterHole = if (holeTime > 0L) {
-                                holeTime + PointerConfig.holeSettleMs
-                            } else {
-                                0L
-                            }
-                            val readyAfterRestore = if (isZoneTouchable && lastZoneRestoredTimeMs > 0L) {
-                                lastZoneRestoredTimeMs + POST_RESTORE_INJECT_DELAY_MS
-                            } else {
-                                0L
-                            }
-                            val targetTime = maxOf(readyAfterHole, readyAfterRestore)
-                            if (now < targetTime) {
-                                delay(targetTime - now)
-                                while (nextCmd == null) {
-                                    val queued = injectionChannel.tryReceive().getOrNull() ?: break
-                                    if (queued is GestureCommand.MouseHoverMove) {
-                                        latestHover = queued
-                                    } else {
-                                        nextCmd = queued
-                                        break
-                                    }
+                        if (latestHover.isRealtime) {
+                            val flagTime = gestureFlagSetTimeMs
+                            if (flagTime > 0L) {
+                                val readyAfterFlag = flagTime + PointerConfig.hoverAfterFlagDelayMs
+                                val now = SystemClock.uptimeMillis()
+                                if (now < readyAfterFlag && !isServiceDestroyed) {
+                                    delay(readyAfterFlag - now)
                                 }
-                            } else {
-                                break
+                            }
+                        } else {
+                            while (!isServiceDestroyed) {
+                                val now = SystemClock.uptimeMillis()
+                                val holeTime = touchZoneView?.lastHoleUpdatedTimeMs ?: 0L
+                                val readyAfterHole = if (holeTime > 0L) {
+                                    holeTime + PointerConfig.holeSettleMs
+                                } else {
+                                    0L
+                                }
+                                val readyAfterRestore = if (isZoneTouchable && lastZoneRestoredTimeMs > 0L) {
+                                    lastZoneRestoredTimeMs + POST_RESTORE_INJECT_DELAY_MS
+                                } else {
+                                    0L
+                                }
+                                val targetTime = maxOf(readyAfterHole, readyAfterRestore)
+                                if (now < targetTime) {
+                                    delay(targetTime - now)
+                                    while (nextCmd == null) {
+                                        val queued = injectionChannel.tryReceive().getOrNull() ?: break
+                                        if (queued is GestureCommand.MouseHoverMove && queued.isRealtime == latestHover.isRealtime) {
+                                            latestHover = queued
+                                        } else {
+                                            nextCmd = queued
+                                            break
+                                        }
+                                    }
+                                } else {
+                                    break
+                                }
                             }
                         }
 
+                        val nextIsCancelSummary =
+                            (nextCmd as? GestureCommand.MouseEndGestureSummary)?.isCancel == true
                         if (isServiceDestroyed ||
                             activeMouseButton != 0 ||
                             engine.isHolding ||
                             nextCmd is GestureCommand.MouseDragStart ||
-                            nextCmd is GestureCommand.MouseScroll
+                            nextCmd is GestureCommand.MouseScroll ||
+                            (latestHover.isRealtime && (nextCmd is GestureCommand.MouseRealtimeHoverEnd || nextIsCancelSummary))
                         ) {
                             continue
                         }
@@ -1171,6 +1284,8 @@ class PointerService : Service() {
                         }
 
                         hoverEventCount++
+                        queueGestureHoverCount++
+                        gestureLastRealtimeHoverTimeMs = hoverNow
                         recordMouseInjection(
                             "${MotionEvent.actionToString(MotionEvent.ACTION_HOVER_MOVE)} (${latestHover.reason})",
                             hoverNow
@@ -1180,6 +1295,69 @@ class PointerService : Service() {
                             "Mouse: ${MotionEvent.actionToString(MotionEvent.ACTION_HOVER_MOVE)} #$hoverEventCount " +
                                 "alasan=${latestHover.reason} (${latestHover.x.toInt()}, ${latestHover.y.toInt()}) -> Sukses=${res.success} | " +
                                 "sejakLubang=$sinceHoleMs | sejak DOWN=${formatSinceDownMs(hoverNow)}"
+                        )
+                    }
+
+                    is GestureCommand.MouseRealtimeHoverEnd -> {
+                        try {
+                            if (!isServiceDestroyed && activeMouseButton == 0 && !engine.isHolding) {
+                                val flagTime = gestureFlagSetTimeMs
+                                if (flagTime > 0L) {
+                                    val readyAfterFlag = flagTime + PointerConfig.hoverAfterFlagDelayMs
+                                    val now = SystemClock.uptimeMillis()
+                                    if (now < readyAfterFlag) {
+                                        delay(readyAfterFlag - now)
+                                    }
+                                }
+
+                                val event = EventInjector.createMouseHoverEvent(
+                                    action = MotionEvent.ACTION_HOVER_MOVE,
+                                    x = cmd.x,
+                                    y = cmd.y
+                                )
+                                val res = EventInjector.injectEvent(event, logResult = false)
+                                event.recycle()
+                                val hoverNow = SystemClock.uptimeMillis()
+                                val holeTimeAtInject = touchZoneView?.lastHoleUpdatedTimeMs ?: 0L
+                                val sinceHoleMs = if (holeTimeAtInject > 0L) {
+                                    "${(hoverNow - holeTimeAtInject).coerceAtLeast(0L)} ms"
+                                } else {
+                                    "belum"
+                                }
+
+                                hoverEventCount++
+                                queueGestureHoverCount++
+                                gestureLastRealtimeHoverTimeMs = hoverNow
+                                recordMouseInjection(
+                                    "${MotionEvent.actionToString(MotionEvent.ACTION_HOVER_MOVE)} (hoverRealtimeUp)",
+                                    hoverNow
+                                )
+                                Logger.log(
+                                    "Mouse",
+                                    "Mouse: ${MotionEvent.actionToString(MotionEvent.ACTION_HOVER_MOVE)} #$hoverEventCount " +
+                                        "alasan=hoverRealtimeUp (${cmd.x.toInt()}, ${cmd.y.toInt()}) -> Sukses=${res.success} | " +
+                                        "sejakLubang=$sinceHoleMs | sejak DOWN=${formatSinceDownMs(hoverNow)}"
+                                )
+                            }
+                            if (!isServiceDestroyed && cmd.releaseDelayMs > 0L) {
+                                delay(cmd.releaseDelayMs)
+                            }
+                        } finally {
+                            withContext(NonCancellable + Dispatchers.Main) {
+                                handleMouseTouchZoneTouchable(
+                                    touchable = true,
+                                    reason = "akhir hover real-time"
+                                )
+                            }
+                        }
+                    }
+
+                    is GestureCommand.MouseEndGestureSummary -> {
+                        Logger.log(
+                            "Mouse",
+                            "Ringkasan geseran: hoverDisuntik=$queueGestureHoverCount | " +
+                                "cancel=${if (cmd.isCancel) "ya" else "tidak"} | " +
+                                "hoverRealtime=${if (queueGestureHoverRealtimeOn) "NYALA" else "MATI"}"
                         )
                     }
 
@@ -1486,11 +1664,14 @@ class PointerService : Service() {
                     touchable = false,
                     logTag = "Mouse",
                     logMessage = if (reason.isNotEmpty()) {
-                        "Mouse: flag NOT_TOUCHABLE aktif ($reason)"
+                        "Mouse: flag NOT_TOUCHABLE aktif ($reason) | sejak DOWN=${formatSinceDownMs()}"
                     } else {
-                        "Mouse: flag NOT_TOUCHABLE aktif"
+                        "Mouse: flag NOT_TOUCHABLE aktif | sejak DOWN=${formatSinceDownMs()}"
                     }
                 )
+                if (!isZoneTouchable) {
+                    gestureFlagSetTimeMs = SystemClock.uptimeMillis()
+                }
             }
         } else {
             if (zoneDisabledByMouseTouch) {
@@ -1499,7 +1680,11 @@ class PointerService : Service() {
                     applyZoneTouchableOnMain(
                         touchable = true,
                         logTag = "Mouse",
-                        logMessage = "Mouse: flag NOT_TOUCHABLE dihapus"
+                        logMessage = if (reason.isNotEmpty()) {
+                            "Mouse: flag NOT_TOUCHABLE dihapus ($reason) | sejak DOWN=${formatSinceDownMs()}"
+                        } else {
+                            "Mouse: flag NOT_TOUCHABLE dihapus | sejak DOWN=${formatSinceDownMs()}"
+                        }
                     )
                 }
             }
@@ -1515,7 +1700,8 @@ class PointerService : Service() {
                 touchable = true,
                 logTag = if (wasMouseDisabled && logIfMouseWasDisabled) "Mouse" else "Pointer",
                 logMessage = when {
-                    wasMouseDisabled && logIfMouseWasDisabled -> "Mouse: flag NOT_TOUCHABLE dihapus"
+                    wasMouseDisabled && logIfMouseWasDisabled ->
+                        "Mouse: flag NOT_TOUCHABLE dihapus | sejak DOWN=${formatSinceDownMs()}"
                     !wasMouseDisabled -> "Zona sentuh aktif kembali"
                     else -> null
                 }
@@ -1685,6 +1871,14 @@ class PointerService : Service() {
                 }
                 updateNotification()
                 updateCursorBackendReady()
+            }
+        }
+    }
+
+    private fun observeHoverRealtime() {
+        serviceScope.launch {
+            HoverRealtimeSettings.hoverRealtime.collect {
+                updateNotification()
             }
         }
     }
