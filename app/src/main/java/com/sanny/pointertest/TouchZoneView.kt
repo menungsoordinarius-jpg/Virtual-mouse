@@ -17,6 +17,7 @@ import java.lang.reflect.Field
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
+import java.util.Locale
 
 /**
  * View transparan untuk zona sentuh overlay.
@@ -59,10 +60,26 @@ class TouchZoneView(
     private var lastMouseLeakLogTimeMs: Long = 0L
 
     private var gestureDownTimeMs: Long = 0L
+    private var gestureEventCount: Int = 0
     private var gestureMoveCount: Int = 0
     private var isTrackingGesture: Boolean = false
-    private var postDownEventLogCount: Int = 0
     private var downZoneLayoutFlags: Int = 0
+
+    // Pengukuran performa per geseran
+    private var updateLayoutCallCount: Int = 0
+    private var updateLayoutTotalNs: Long = 0L
+    private var updateLayoutMaxNs: Long = 0L
+    private var updateLayoutAvgMs: Double = 0.0
+    private var updateLayoutMaxMs: Double = 0.0
+    private var updateLayoutOver8MsCount: Int = 0
+
+    private var prevMoveReceivedTimeMs: Long = 0L
+    private var moveIntervalCount: Int = 0
+    private var moveIntervalTotalMs: Long = 0L
+    private var moveIntervalMaxMs: Long = 0L
+
+    private var moveHistoricalTotal: Long = 0L
+    private var moveHistoricalMax: Int = 0
 
     private val holeRect = Rect()
 
@@ -143,10 +160,10 @@ class TouchZoneView(
             isHoleModeActive = true
             holeUpdateCount = 0
 
-            val setupNow = SystemClock.uptimeMillis()
             Logger.log("TouchZone", "Mode lubang AKTIF")
-            Logger.log("TouchZone", "updateViewLayout jendela=lubang alasan=setupHoleMode ts=$setupNow")
+            val layoutStartNs = System.nanoTime()
             requestLayout()
+            recordUpdateViewLayoutDuration(System.nanoTime() - layoutStartNs)
             true
         } catch (t: Throwable) {
             val actual = (t as? InvocationTargetException)?.targetException ?: t
@@ -184,16 +201,48 @@ class TouchZoneView(
         }
     }
 
+    fun recordUpdateViewLayoutDuration(durationNs: Long) {
+        val safeNs = durationNs.coerceAtLeast(0L)
+        updateLayoutCallCount++
+        updateLayoutTotalNs += safeNs
+        if (safeNs > updateLayoutMaxNs) {
+            updateLayoutMaxNs = safeNs
+        }
+        if (safeNs > 8_000_000L) {
+            updateLayoutOver8MsCount++
+        }
+        updateLayoutAvgMs = (updateLayoutTotalNs.toDouble() / 1_000_000.0) / updateLayoutCallCount
+        updateLayoutMaxMs = updateLayoutMaxNs.toDouble() / 1_000_000.0
+    }
+
+    private fun resetPerfMetrics() {
+        updateLayoutCallCount = 0
+        updateLayoutTotalNs = 0L
+        updateLayoutMaxNs = 0L
+        updateLayoutAvgMs = 0.0
+        updateLayoutMaxMs = 0.0
+        updateLayoutOver8MsCount = 0
+
+        prevMoveReceivedTimeMs = 0L
+        moveIntervalCount = 0
+        moveIntervalTotalMs = 0L
+        moveIntervalMaxMs = 0L
+
+        moveHistoricalTotal = 0L
+        moveHistoricalMax = 0
+    }
+
     private fun performHoleLayoutRequest(
         now: Long = SystemClock.uptimeMillis(),
-        callerName: String = "performHoleLayoutRequest"
+        @Suppress("UNUSED_PARAMETER") callerName: String = "performHoleLayoutRequest"
     ) {
         lastHoleUpdateTimeMs = now
         lastHoleUpdatedTimeMs = now
         pendingTrailingUpdate = false
         if (!isHoleModeActive) return
-        Logger.log("TouchZone", "updateViewLayout jendela=lubang alasan=$callerName ts=$now")
+        val layoutStartNs = System.nanoTime()
         requestLayout()
+        recordUpdateViewLayoutDuration(System.nanoTime() - layoutStartNs)
     }
 
     private fun computeHoleInsets(insets: Any) {
@@ -222,12 +271,6 @@ class TouchZoneView(
             lastHoleUpdatedTimeMs = SystemClock.uptimeMillis()
 
             holeUpdateCount++
-            if (holeUpdateCount % 20 == 0) {
-                Logger.log(
-                    "TouchZone",
-                    "Pembaruan lubang #$holeUpdateCount di ($cx, $cy) [Zona ${zoneWidth}x${zoneHeight}]"
-                )
-            }
         } catch (t: Throwable) {
             val actual = (t as? InvocationTargetException)?.targetException ?: t
             Logger.log(
@@ -295,7 +338,9 @@ class TouchZoneView(
         pendingTrailingUpdate = false
         onMouseTouchRestoreRequest?.invoke()
         isTrackingGesture = false
+        gestureEventCount = 0
         gestureMoveCount = 0
+        resetPerfMetrics()
         unregisterHoleListener()
         super.onDetachedFromWindow()
     }
@@ -378,6 +423,7 @@ class TouchZoneView(
             )
         }
 
+        var completedTrackedGesture = false
         return try {
             when (actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -386,8 +432,9 @@ class TouchZoneView(
                     gestureDownTimeMs = event.eventTime
                     downZoneLayoutFlags = zoneLayoutFlagsProvider?.invoke() ?: 0
                     onTouchDownTimestamp?.invoke(event.eventTime)
+                    resetPerfMetrics()
+                    gestureEventCount = 1
                     gestureMoveCount = 0
-                    postDownEventLogCount = 0
                     isTrackingGesture = true
                     Logger.log(
                         "TouchZone",
@@ -398,40 +445,84 @@ class TouchZoneView(
                 }
                 MotionEvent.ACTION_MOVE -> {
                     if (isTrackingGesture) {
+                        gestureEventCount++
                         gestureMoveCount++
+                        val receivedNowMs = SystemClock.uptimeMillis()
+                        if (prevMoveReceivedTimeMs > 0L) {
+                            val intervalMs = (receivedNowMs - prevMoveReceivedTimeMs).coerceAtLeast(0L)
+                            moveIntervalCount++
+                            moveIntervalTotalMs += intervalMs
+                            if (intervalMs > moveIntervalMaxMs) {
+                                moveIntervalMaxMs = intervalMs
+                            }
+                        }
+                        prevMoveReceivedTimeMs = receivedNowMs
+
+                        val histCount = event.historySize
+                        moveHistoricalTotal += histCount
+                        if (histCount > moveHistoricalMax) {
+                            moveHistoricalMax = histCount
+                        }
                     }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     if (isTrackingGesture) {
-                        val durationMs = (event.eventTime - gestureDownTimeMs).coerceAtLeast(0L)
-                        if (gestureMoveCount > 0) {
-                            Logger.log(
-                                "TouchZone",
-                                "Gerakan jari: $gestureMoveCount event dalam $durationMs ms"
-                            )
-                        }
-                        gestureMoveCount = 0
-                        isTrackingGesture = false
+                        gestureEventCount++
+                        completedTrackedGesture = true
                     }
                     flushPendingHoleUpdate()
                     onMouseTouchRestoreRequest?.invoke()
                 }
-            }
-            if (actionMasked != MotionEvent.ACTION_DOWN && postDownEventLogCount < 10) {
-                postDownEventLogCount++
-                val evIdx = event.actionIndex
-                val deltaFromDownMs = (event.eventTime - gestureDownTimeMs).coerceAtLeast(0L)
-                Logger.log(
-                    "TouchZone",
-                    "Event #$postDownEventLogCount/10: action=${MotionEvent.actionToString(actionMasked)} " +
-                        "tool=${toolTypeToString(event.getToolType(evIdx))} src=${sourceToString(event.source)} " +
-                        "x=${event.getX(evIdx).toInt()} y=${event.getY(evIdx).toInt()} +${deltaFromDownMs}ms"
-                )
+                else -> {
+                    if (isTrackingGesture) {
+                        gestureEventCount++
+                    }
+                }
             }
             engine.onTouchEvent(event)
         } finally {
             if (actionMasked == MotionEvent.ACTION_UP || actionMasked == MotionEvent.ACTION_CANCEL) {
                 onMouseTouchRestoreRequest?.invoke()
+                if (completedTrackedGesture) {
+                    val durationMs = (event.eventTime - gestureDownTimeMs).coerceAtLeast(0L)
+                    val endActionLabel = if (actionMasked == MotionEvent.ACTION_CANCEL) "CANCEL" else "UP"
+                    val avgUpdateMs = if (updateLayoutCallCount > 0) updateLayoutAvgMs else 0.0
+                    val maxUpdateMs = if (updateLayoutCallCount > 0) updateLayoutMaxMs else 0.0
+                    val avgMoveGapMs = if (moveIntervalCount > 0) {
+                        moveIntervalTotalMs.toDouble() / moveIntervalCount
+                    } else {
+                        0.0
+                    }
+                    val avgHist = if (gestureMoveCount > 0) {
+                        moveHistoricalTotal.toDouble() / gestureMoveCount
+                    } else {
+                        0.0
+                    }
+                    Logger.log(
+                        "TouchZone",
+                        String.format(
+                            Locale.US,
+                            "Ringkasan %s: durasi=%dms | event=%d (move=%d) | updateViewLayout=%dx " +
+                                "(avg=%.2fms, maks=%.2fms, >8ms=%d) | jarakMove avg=%.2fms maks=%dms | " +
+                                "historical avg=%.2f maks=%d",
+                            endActionLabel,
+                            durationMs,
+                            gestureEventCount,
+                            gestureMoveCount,
+                            updateLayoutCallCount,
+                            avgUpdateMs,
+                            maxUpdateMs,
+                            updateLayoutOver8MsCount,
+                            avgMoveGapMs,
+                            moveIntervalMaxMs,
+                            avgHist,
+                            moveHistoricalMax
+                        )
+                    )
+                    isTrackingGesture = false
+                    gestureEventCount = 0
+                    gestureMoveCount = 0
+                }
             }
         }
     }

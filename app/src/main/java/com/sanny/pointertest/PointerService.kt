@@ -98,13 +98,28 @@ class PointerService : Service() {
         return if (downMs > 0L) "${(nowMs - downMs).coerceAtLeast(0L)} ms" else "belum ada DOWN"
     }
 
-    private fun recordAndLogUpdateViewLayout(windowName: String, callerName: String) {
+    private fun recordAndLogUpdateViewLayout(windowName: String, @Suppress("UNUSED_PARAMETER") callerName: String) {
         val now = SystemClock.uptimeMillis()
         when (windowName) {
             "kursor" -> lastCursorUpdateViewLayoutMs = now
             "zona" -> lastZoneUpdateViewLayoutMs = now
         }
-        Logger.log("Pointer", "updateViewLayout jendela=$windowName alasan=$callerName ts=$now")
+    }
+
+    private fun timedUpdateViewLayout(
+        wm: WindowManager,
+        view: android.view.View,
+        lp: WindowManager.LayoutParams,
+        windowName: String,
+        callerName: String
+    ) {
+        recordAndLogUpdateViewLayout(windowName, callerName)
+        val startNs = System.nanoTime()
+        try {
+            wm.updateViewLayout(view, lp)
+        } finally {
+            touchZoneView?.recordUpdateViewLayoutDuration(System.nanoTime() - startNs)
+        }
     }
 
     private fun recordMouseInjection(actionLabel: String, timestampMs: Long = SystemClock.uptimeMillis()) {
@@ -647,8 +662,7 @@ class PointerService : Service() {
                     lp.width = screenWidth
                     lp.height = screenHeight
                     (cursorWindowManager ?: windowManager)?.let { wm ->
-                        recordAndLogUpdateViewLayout("kursor", "updateWindowLayouts")
-                        wm.updateViewLayout(view, lp)
+                        timedUpdateViewLayout(wm, view, lp, "kursor", "updateWindowLayouts")
                     }
                 }
             }
@@ -660,8 +674,7 @@ class PointerService : Service() {
                     lp.width = screenWidth
                     lp.height = targetHeight
                     (touchZoneWindowManager ?: windowManager)?.let { wm ->
-                        recordAndLogUpdateViewLayout("zona", "updateWindowLayouts")
-                        wm.updateViewLayout(view, lp)
+                        timedUpdateViewLayout(wm, view, lp, "zona", "updateWindowLayouts")
                     }
                 }
             }
@@ -1451,8 +1464,7 @@ class PointerService : Service() {
         }
 
         try {
-            recordAndLogUpdateViewLayout("zona", "applyZoneTouchableOnMain(touchable=$touchable)")
-            wm.updateViewLayout(view, lp)
+            timedUpdateViewLayout(wm, view, lp, "zona", "applyZoneTouchableOnMain(touchable=$touchable)")
             isZoneTouchable = touchable
             if (touchable) {
                 lastZoneRestoredTimeMs = SystemClock.uptimeMillis()
@@ -1553,8 +1565,7 @@ class PointerService : Service() {
                             lp.height = targetHeight
                             try {
                                 (touchZoneWindowManager ?: windowManager)?.let { wm ->
-                                    recordAndLogUpdateViewLayout("zona", "observeKeyboardHeight(kb=${kbHeight}px)")
-                                    wm.updateViewLayout(view, lp)
+                                    timedUpdateViewLayout(wm, view, lp, "zona", "observeKeyboardHeight(kb=${kbHeight}px)")
                                 }
                                 Logger.log(
                                     "Pointer",
