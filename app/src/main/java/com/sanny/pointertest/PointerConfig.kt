@@ -60,6 +60,18 @@ object PointerConfig {
     /** Gain maksimum akselerasi scroll dua jari */
     var scrollGainMax: Float = 3.0f
 
+    /** Ambang percepatan linear (tanpa gravitasi) untuk satu goyangan (m/s²) */
+    const val shakeThreshold: Float = 12f
+
+    /** Jeda minimal antar goyangan agar satu hentakan tidak terhitung ganda (ms) */
+    const val shakeMinGapMs: Long = 150L
+
+    /** Jumlah goyangan dalam jendela waktu untuk memicu berhenti */
+    const val shakeCount: Int = 3
+
+    /** Jendela waktu untuk menghitung jumlah goyangan (ms) */
+    const val shakeWindowMs: Long = 1200L
+
     /**
      * Menghitung faktor pengali pergerakan (gain) berdasarkan kecepatan sentuhan jari (px/ms).
      * Jika speed <= v0, gain = baseSensitivity (1.0).

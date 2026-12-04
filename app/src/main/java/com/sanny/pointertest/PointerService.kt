@@ -7,15 +7,24 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.PixelFormat
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.hardware.display.DisplayManager
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Debug
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
+import android.os.Process
 import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.view.Gravity
@@ -23,6 +32,7 @@ import android.view.MotionEvent
 import android.view.Surface
 import android.view.WindowManager
 import androidx.core.app.NotificationCompat
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -36,8 +46,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import rikka.shizuku.Shizuku
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.sqrt
 
 /**
  * Foreground Service untuk mengelola jendela kursor virtual dan zona sentuh layar penuh.
@@ -79,6 +92,18 @@ class PointerService : Service() {
     private var isMouseButtonHeldInQueue: Boolean = false
     private var pendingReturnToNormalOnShizukuDead: Boolean = false
     private var isServiceDestroyed: Boolean = false
+
+    private var sensorManager: SensorManager? = null
+    private var shakeHandlerThread: HandlerThread? = null
+    private var shakeHandler: Handler? = null
+    @Volatile
+    private var isShakeListenerRegistered: Boolean = false
+    @Volatile
+    private var hasTriggeredShakeStop: Boolean = false
+    private var isStoppingFromShake: Boolean = false
+    private val shakeEventTimesMs = ArrayDeque<Long>()
+    private val shakeEventPeaks = ArrayDeque<Double>()
+    private var lastShakePeakTimeMs: Long = 0L
 
     @Volatile
     private var isZoneTouchable: Boolean = true
@@ -124,6 +149,7 @@ class PointerService : Service() {
         private var mainTickTotalLagMs: Long = 0L
         private var mainTickMaxLagMs: Long = 0L
         private var mainTickOver50MsCount: Int = 0
+        private var watchdogCaptureCount: Int = 0
 
         @Synchronized
         fun recordInject(durationNs: Long, threadName: String) {
@@ -164,6 +190,11 @@ class PointerService : Service() {
         }
 
         @Synchronized
+        fun recordWatchdogCapture() {
+            watchdogCaptureCount++
+        }
+
+        @Synchronized
         fun formatPerfSummary(): String {
             val avgInjectMs = if (injectCount > 0) (injectTotalNs / 1_000_000.0) / injectCount else 0.0
             val maxInjectMs = if (injectCount > 0) injectMaxNs / 1_000_000.0 else 0.0
@@ -175,7 +206,7 @@ class PointerService : Service() {
             val flagReleaseStr = if (flagReleaseMs >= 0L) "$flagReleaseMs ms" else "-"
             return String.format(
                 Locale.US,
-                "suntik=%d %.2f/%.2fms/%d thread=%s | handlerTelat %.2f/%dms | threadUtamaTelat %.2f/%dms/%d | lepasFlag=%s",
+                "suntik=%d %.2f/%.2fms/%d thread=%s | handlerTelat %.2f/%dms | threadUtamaTelat %.2f/%dms/%d | lepasFlag=%s | watchdog=%d",
                 injectCount,
                 avgInjectMs,
                 maxInjectMs,
@@ -186,7 +217,8 @@ class PointerService : Service() {
                 avgMainMs,
                 maxMainMs,
                 mainTickOver50MsCount,
-                flagReleaseStr
+                flagReleaseStr,
+                watchdogCaptureCount
             )
         }
     }
@@ -200,18 +232,188 @@ class PointerService : Service() {
     private val mainHeartbeatHandler = Handler(Looper.getMainLooper())
     private var isHeartbeatRunning: Boolean = false
     private var nextHeartbeatScheduledAtMs: Long = 0L
+    @Volatile
+    private var lastMainHeartbeatTimeMs: Long = 0L
     private var initialGcCount: Long? = null
+    private var initialProcessCpuMs: Long = 0L
+
+    private var watchdogHandlerThread: HandlerThread? = null
+    private var watchdogHandler: Handler? = null
+    @Volatile
+    private var isWatchdogRunning: Boolean = false
+    private var lastWatchdogCaptureMs: Long = 0L
+
+    private var powerManager: PowerManager? = null
+    private var thermalStatusListener: Any? = null
+    private var isThermalListenerRegistered: Boolean = false
 
     private val mainHeartbeatRunnable: Runnable = object : Runnable {
         override fun run() {
             if (!isHeartbeatRunning || isServiceDestroyed) return
             val now = SystemClock.uptimeMillis()
+            lastMainHeartbeatTimeMs = now
             val scheduledAt = nextHeartbeatScheduledAtMs
             if (scheduledAt > 0L) {
                 activeGesturePerfSession?.recordMainTick((now - scheduledAt).coerceAtLeast(0L))
             }
             nextHeartbeatScheduledAtMs = now + 16L
             mainHeartbeatHandler.postDelayed(this, 16L)
+        }
+    }
+
+    private val watchdogRunnable: Runnable = object : Runnable {
+        override fun run() {
+            if (!isWatchdogRunning || isServiceDestroyed) return
+            val lastBeat = lastMainHeartbeatTimeMs
+            if (lastBeat > 0L) {
+                val now = SystemClock.uptimeMillis()
+                val stallMs = now - lastBeat
+                if (stallMs > 100L && (lastWatchdogCaptureMs == 0L || (now - lastWatchdogCaptureMs) >= 2000L)) {
+                    lastWatchdogCaptureMs = now
+                    val mainThread = Looper.getMainLooper().thread
+                    val threadState = mainThread.state
+                    val stackTrace = mainThread.stackTrace
+                    activeGesturePerfSession?.recordWatchdogCapture()
+
+                    val topFrame = stackTrace.firstOrNull()
+                    val topFrameLabel = if (topFrame != null) {
+                        "${topFrame.className}.${topFrame.methodName}"
+                    } else {
+                        "tidak tersedia"
+                    }
+                    val isMainIdle = topFrame != null && (
+                        (topFrame.className.endsWith("MessageQueue") && topFrame.methodName == "nativePollOnce") ||
+                            (topFrame.className.endsWith("MessageQueue") && topFrame.methodName == "next")
+                        )
+                    val idleSuffix = if (isMainIdle) {
+                        " (thread utama idle, penundaan kemungkinan dari penjadwalan CPU)"
+                    } else {
+                        ""
+                    }
+                    Logger.log(
+                        "Watchdog",
+                        "thread utama tertahan $stallMs ms | state=$threadState | frame teratas=$topFrameLabel$idleSuffix"
+                    )
+                    val maxFrames = minOf(14, stackTrace.size)
+                    for (i in 0 until maxFrames) {
+                        val element = stackTrace[i]
+                        val prefix = if (element.className.startsWith("com.sanny.pointertest")) "[APP] " else ""
+                        val fileName = element.fileName ?: "UnknownSource"
+                        val location = when {
+                            element.isNativeMethod -> "$fileName:Native"
+                            element.lineNumber >= 0 -> "$fileName:${element.lineNumber}"
+                            else -> fileName
+                        }
+                        Logger.log("Watchdog", "$prefix  at ${element.className}.${element.methodName}($location)")
+                    }
+                }
+            }
+            if (isWatchdogRunning && !isServiceDestroyed) {
+                watchdogHandler?.postDelayed(this, 50L)
+            }
+        }
+    }
+
+    private fun startWatchdog() {
+        if (isWatchdogRunning || isServiceDestroyed) return
+        val thread = HandlerThread("PerfWatchdog").apply { start() }
+        val handler = Handler(thread.looper)
+        watchdogHandlerThread = thread
+        watchdogHandler = handler
+        lastWatchdogCaptureMs = 0L
+        isWatchdogRunning = true
+        handler.postDelayed(watchdogRunnable, 50L)
+    }
+
+    private fun stopWatchdog() {
+        isWatchdogRunning = false
+        watchdogHandler?.removeCallbacks(watchdogRunnable)
+        watchdogHandlerThread?.quitSafely()
+        watchdogHandler = null
+        watchdogHandlerThread = null
+    }
+
+    private fun thermalStatusName(status: Int): String {
+        return when (status) {
+            PowerManager.THERMAL_STATUS_NONE -> "NONE"
+            PowerManager.THERMAL_STATUS_LIGHT -> "LIGHT"
+            PowerManager.THERMAL_STATUS_MODERATE -> "MODERATE"
+            PowerManager.THERMAL_STATUS_SEVERE -> "SEVERE"
+            PowerManager.THERMAL_STATUS_CRITICAL -> "CRITICAL"
+            PowerManager.THERMAL_STATUS_EMERGENCY -> "EMERGENCY"
+            PowerManager.THERMAL_STATUS_SHUTDOWN -> "SHUTDOWN"
+            else -> "UNKNOWN($status)"
+        }
+    }
+
+    private fun readCurrentThermalStatusString(): String {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return "n/a"
+        return try {
+            val pm = powerManager ?: (getSystemService(Context.POWER_SERVICE) as? PowerManager)
+            if (pm != null) {
+                val status = pm.currentThermalStatus
+                "${thermalStatusName(status)}($status)"
+            } else {
+                "n/a"
+            }
+        } catch (_: Throwable) {
+            "n/a"
+        }
+    }
+
+    private fun setupThermalMonitor() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            Logger.log("Thermal", "Status termal awal: tidak didukung (API ${Build.VERSION.SDK_INT})")
+            return
+        }
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        powerManager = pm
+        if (pm == null) {
+            Logger.log("Thermal", "Status termal awal: PowerManager tidak tersedia")
+            return
+        }
+        try {
+            val current = pm.currentThermalStatus
+            Logger.log("Thermal", "Status termal awal: ${thermalStatusName(current)} ($current)")
+        } catch (t: Throwable) {
+            Logger.log("Thermal", "Gagal membaca status termal awal: ${t.message}")
+        }
+        try {
+            val listener = PowerManager.OnThermalStatusChangedListener { status ->
+                if (!isServiceDestroyed) {
+                    Logger.log("Thermal", "Status termal berubah: ${thermalStatusName(status)} ($status)")
+                }
+            }
+            pm.addThermalStatusListener(listener)
+            thermalStatusListener = listener
+            isThermalListenerRegistered = true
+        } catch (t: Throwable) {
+            Logger.log("Thermal", "Gagal memasang listener termal: ${t.message}")
+        }
+    }
+
+    private fun teardownThermalMonitor() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && isThermalListenerRegistered) {
+            try {
+                val listener = thermalStatusListener as? PowerManager.OnThermalStatusChangedListener
+                if (listener != null) {
+                    powerManager?.removeThermalStatusListener(listener)
+                }
+            } catch (_: Throwable) {}
+        }
+        isThermalListenerRegistered = false
+        thermalStatusListener = null
+        powerManager = null
+    }
+
+    private fun readBatteryTempCelsius(): Double? {
+        return try {
+            val batteryIntent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            val tempTenths = batteryIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
+                ?: Int.MIN_VALUE
+            if (tempTenths != Int.MIN_VALUE) tempTenths / 10.0 else null
+        } catch (_: Throwable) {
+            null
         }
     }
 
@@ -226,13 +428,16 @@ class PointerService : Service() {
     private fun startMainHeartbeat() {
         if (isHeartbeatRunning || isServiceDestroyed) return
         isHeartbeatRunning = true
-        nextHeartbeatScheduledAtMs = SystemClock.uptimeMillis() + 16L
+        val now = SystemClock.uptimeMillis()
+        lastMainHeartbeatTimeMs = now
+        nextHeartbeatScheduledAtMs = now + 16L
         mainHeartbeatHandler.postDelayed(mainHeartbeatRunnable, 16L)
     }
 
     private fun stopMainHeartbeat() {
         isHeartbeatRunning = false
         nextHeartbeatScheduledAtMs = 0L
+        lastMainHeartbeatTimeMs = 0L
         mainHeartbeatHandler.removeCallbacks(mainHeartbeatRunnable)
     }
 
@@ -250,10 +455,167 @@ class PointerService : Service() {
                 } else {
                     "n/a"
                 }
+                val batteryTemp = readBatteryTempCelsius()
+                val batteryLabel = if (batteryTemp != null) {
+                    String.format(Locale.US, "%.1f°C", batteryTemp)
+                } else {
+                    "n/a"
+                }
+                val thermalLabel = readCurrentThermalStatusString()
+                val processCpuMs = (Process.getElapsedCpuTime() - initialProcessCpuMs).coerceAtLeast(0L)
                 Logger.log(
                     "Perf",
-                    String.format(Locale.US, "Memori=%.2f MB | GC sejak mulai=%s", usedMb, gcLabel)
+                    String.format(
+                        Locale.US,
+                        "Memori=%.2f MB | GC sejak mulai=%s | baterai=%s | termal=%s | cpuProses=%d ms",
+                        usedMb,
+                        gcLabel,
+                        batteryLabel,
+                        thermalLabel,
+                        processCpuMs
+                    )
                 )
+            }
+        }
+    }
+
+    private val shakeSensorListener = object : SensorEventListener {
+        override fun onSensorChanged(event: SensorEvent?) {
+            if (event == null || event.sensor.type != Sensor.TYPE_ACCELEROMETER) return
+            if (isServiceDestroyed || hasTriggeredShakeStop) return
+
+            val x = event.values[0].toDouble()
+            val y = event.values[1].toDouble()
+            val z = event.values[2].toDouble()
+            val magnitude = sqrt(x * x + y * y + z * z)
+            val linearAccel = abs(magnitude - SensorManager.GRAVITY_EARTH.toDouble())
+            if (linearAccel <= PointerConfig.shakeThreshold.toDouble()) return
+
+            val now = SystemClock.uptimeMillis()
+            if (lastShakePeakTimeMs > 0L && (now - lastShakePeakTimeMs) < PointerConfig.shakeMinGapMs) {
+                return
+            }
+            lastShakePeakTimeMs = now
+
+            while (shakeEventTimesMs.isNotEmpty() &&
+                (now - shakeEventTimesMs.first()) > PointerConfig.shakeWindowMs
+            ) {
+                shakeEventTimesMs.removeFirst()
+                shakeEventPeaks.removeFirst()
+            }
+
+            shakeEventTimesMs.addLast(now)
+            shakeEventPeaks.addLast(linearAccel)
+
+            if (shakeEventTimesMs.size >= PointerConfig.shakeCount) {
+                val triggeredCount = shakeEventTimesMs.size
+                val windowDurationMs = (now - shakeEventTimesMs.first()).coerceAtLeast(0L)
+                val peakAccel = shakeEventPeaks.maxOrNull() ?: linearAccel
+
+                shakeEventTimesMs.clear()
+                shakeEventPeaks.clear()
+                lastShakePeakTimeMs = 0L
+                hasTriggeredShakeStop = true
+
+                Logger.log(
+                    "Shake",
+                    String.format(
+                        Locale.US,
+                        "Goyang terpicu: jumlah=%d | puncak=%.2f m/s² | jendela=%d ms",
+                        triggeredCount,
+                        peakAccel,
+                        windowDurationMs
+                    )
+                )
+                mainHandler.post {
+                    handleShakeStopTriggered()
+                }
+            }
+        }
+
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+    }
+
+    private fun registerShakeDetector() {
+        if (isShakeListenerRegistered || isServiceDestroyed) return
+        val sm = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        val accel = sm?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        if (sm == null || accel == null) {
+            Logger.log("Shake", "Sensor akselerometer tidak tersedia; fitur goyang untuk berhenti nonaktif.")
+            return
+        }
+        val thread = HandlerThread("PointerShakeDetector").apply { start() }
+        val handler = Handler(thread.looper)
+        val registered = sm.registerListener(
+            shakeSensorListener,
+            accel,
+            SensorManager.SENSOR_DELAY_GAME,
+            handler
+        )
+        if (registered) {
+            sensorManager = sm
+            shakeHandlerThread = thread
+            shakeHandler = handler
+            isShakeListenerRegistered = true
+            Logger.log("Shake", "Listener akselerometer (goyang untuk berhenti) dipasang.")
+        } else {
+            thread.quitSafely()
+            Logger.log("Shake", "Gagal memasang listener akselerometer.")
+        }
+    }
+
+    private fun unregisterShakeDetector() {
+        if (!isShakeListenerRegistered) {
+            shakeHandlerThread?.quitSafely()
+            shakeHandlerThread = null
+            shakeHandler = null
+            sensorManager = null
+            return
+        }
+        try {
+            sensorManager?.unregisterListener(shakeSensorListener)
+        } catch (_: Throwable) {}
+        shakeHandlerThread?.quitSafely()
+        shakeHandlerThread = null
+        shakeHandler = null
+        sensorManager = null
+        isShakeListenerRegistered = false
+        Logger.log("Shake", "Listener akselerometer (goyang untuk berhenti) dilepas.")
+    }
+
+    private fun handleShakeStopTriggered() {
+        if (isServiceDestroyed || isStoppingFromShake) return
+        isStoppingFromShake = true
+
+        serviceScope.launch {
+            try {
+                // 1. Jika sedang ada drag atau tombol mouse tertahan, suntik ACTION_BUTTON_RELEASE dan ACTION_UP dulu
+                if (engine.isGestureActive) {
+                    engine.forceReleaseActiveGesture(isCancel = true)
+                }
+                if (!isServiceDestroyed) {
+                    val ack = CompletableDeferred<Unit>()
+                    if (injectionChannel.trySend(GestureCommand.ShakeStopSync(ack)).isSuccess) {
+                        withTimeoutOrNull(800L) {
+                            ack.await()
+                        }
+                    }
+                }
+
+                // 2. Hapus flag NOT_TOUCHABLE jika sedang terpasang
+                if (!isServiceDestroyed) {
+                    restoreZoneTouchableOnCleanup(logIfMouseWasDisabled = true)
+                }
+
+                // 3. Panggil jalur berhenti yang sama dengan tombol Stop di aplikasi
+                if (!isServiceDestroyed) {
+                    stopService(Intent(this@PointerService, PointerService::class.java))
+                }
+            } catch (_: Throwable) {
+                if (!isServiceDestroyed) {
+                    restoreZoneTouchableOnCleanup(logIfMouseWasDisabled = true)
+                    stopService(Intent(this@PointerService, PointerService::class.java))
+                }
             }
         }
     }
@@ -362,6 +724,7 @@ class PointerService : Service() {
             val isCancel: Boolean
         ) : GestureCommand()
         data class MouseScroll(val x: Float, val y: Float, val vScroll: Float) : GestureCommand()
+        data class ShakeStopSync(val ack: CompletableDeferred<Unit>) : GestureCommand()
     }
 
     private val injectionChannel = Channel<GestureCommand>(Channel.UNLIMITED)
@@ -442,8 +805,12 @@ class PointerService : Service() {
         updateCursorBackendReady()
 
         initialGcCount = readArtGcCount()
+        initialProcessCpuMs = Process.getElapsedCpuTime()
+        setupThermalMonitor()
         startMainHeartbeat()
+        startWatchdog()
         startPeriodicMemoryAndGcMonitor()
+        registerShakeDetector()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -497,6 +864,9 @@ class PointerService : Service() {
             removeShizukuListeners()
             displayManager?.unregisterDisplayListener(displayListener)
         } finally {
+            stopWatchdog()
+            teardownThermalMonitor()
+            unregisterShakeDetector()
             stopMainHeartbeat()
             restoreZoneTouchableOnCleanup(logIfMouseWasDisabled = true)
             mainHandler.removeCallbacksAndMessages(null)
@@ -1803,6 +2173,13 @@ class PointerService : Service() {
                                 "${MotionEvent.actionToString(MotionEvent.ACTION_SCROLL)}=${res.success} | " +
                                 "sejak DOWN=${formatSinceDownMs(scrollNow)}"
                         )
+                    }
+
+                    is GestureCommand.ShakeStopSync -> {
+                        if (activeMouseButton != 0) {
+                            finishMouseDrag(null)
+                        }
+                        cmd.ack.complete(Unit)
                     }
                 }
             }
