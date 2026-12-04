@@ -16,6 +16,7 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.hardware.display.DisplayManager
+import android.media.AudioAttributes
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Debug
@@ -26,6 +27,10 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
+import android.os.VibrationAttributes
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.util.DisplayMetrics
 import android.view.Gravity
 import android.view.MotionEvent
@@ -94,6 +99,7 @@ class PointerService : Service() {
     private var isServiceDestroyed: Boolean = false
 
     private var sensorManager: SensorManager? = null
+    private var shakeVibrator: Vibrator? = null
     private var shakeHandlerThread: HandlerThread? = null
     private var shakeHandler: Handler? = null
     @Volatile
@@ -527,6 +533,7 @@ class PointerService : Service() {
                         windowDurationMs
                     )
                 )
+                triggerShakeVibrationImmediate()
                 mainHandler.post {
                     handleShakeStopTriggered()
                 }
@@ -534,6 +541,62 @@ class PointerService : Service() {
         }
 
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+    }
+
+    private fun initShakeVibrator() {
+        try {
+            val appCtx = applicationContext
+            val vib = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = appCtx.getSystemService(VibratorManager::class.java)
+                vm?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                appCtx.getSystemService(Vibrator::class.java)
+            }
+            shakeVibrator = vib
+            val hasVib = vib?.hasVibrator() ?: false
+            val hasAmp = vib?.hasAmplitudeControl() ?: false
+            Logger.log(
+                "Vibrate",
+                "hasVibrator=$hasVib | hasAmplitudeControl=$hasAmp | api=${Build.VERSION.SDK_INT}"
+            )
+            if (!hasVib) {
+                Logger.log("Vibrate", "perangkat melaporkan tidak ada motor getar")
+            }
+        } catch (e: Exception) {
+            Logger.log("Vibrate", "gagal: ${e.javaClass.simpleName}: ${e.message}")
+        }
+    }
+
+    private fun triggerShakeVibrationImmediate() {
+        try {
+            val vib = shakeVibrator
+            if (vib == null || !vib.hasVibrator()) {
+                Logger.log("Vibrate", "perangkat melaporkan tidak ada motor getar")
+                return
+            }
+            val effect = VibrationEffect.createWaveform(PointerConfig.shakeVibratePattern, -1)
+            Logger.log("Vibrate", "dipanggil dari thread=${Thread.currentThread().name}")
+            val startMs = SystemClock.uptimeMillis()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val attrs = VibrationAttributes.Builder()
+                    .setUsage(VibrationAttributes.USAGE_ALARM)
+                    .build()
+                vib.vibrate(effect, attrs)
+            } else {
+                @Suppress("DEPRECATION")
+                val audioAttrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                @Suppress("DEPRECATION")
+                vib.vibrate(effect, audioAttrs)
+            }
+            val durationMs = (SystemClock.uptimeMillis() - startMs).coerceAtLeast(0L)
+            Logger.log("Vibrate", "selesai, tanpa exception, durasi panggilan=$durationMs")
+        } catch (e: Exception) {
+            Logger.log("Vibrate", "gagal: ${e.javaClass.simpleName}: ${e.message}")
+        }
     }
 
     private fun registerShakeDetector() {
@@ -810,6 +873,7 @@ class PointerService : Service() {
         startMainHeartbeat()
         startWatchdog()
         startPeriodicMemoryAndGcMonitor()
+        initShakeVibrator()
         registerShakeDetector()
     }
 
@@ -867,6 +931,7 @@ class PointerService : Service() {
             stopWatchdog()
             teardownThermalMonitor()
             unregisterShakeDetector()
+            shakeVibrator = null
             stopMainHeartbeat()
             restoreZoneTouchableOnCleanup(logIfMouseWasDisabled = true)
             mainHandler.removeCallbacksAndMessages(null)

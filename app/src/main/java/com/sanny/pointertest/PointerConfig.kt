@@ -72,6 +72,9 @@ object PointerConfig {
     /** Jendela waktu untuk menghitung jumlah goyangan (ms) */
     const val shakeWindowMs: Long = 1200L
 
+    /** Pola getaran penanda saat goyang untuk berhenti terpicu (ms) */
+    val shakeVibratePattern: LongArray = longArrayOf(0L, 120L, 80L, 120L, 80L, 200L)
+
     /**
      * Menghitung faktor pengali pergerakan (gain) berdasarkan kecepatan sentuhan jari (px/ms).
      * Jika speed <= v0, gain = baseSensitivity (1.0).

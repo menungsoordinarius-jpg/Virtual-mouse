@@ -884,6 +884,7 @@
                     android:textIsSelectable="true"
                     android:textColor="#38BDF8"
                     android:textSize="11sp"
+                    app:emojiCompatEnabled="false"
                     tools:text="[02:00:00.123] [App] Pointer Test Siap" />
             </ScrollView>
 

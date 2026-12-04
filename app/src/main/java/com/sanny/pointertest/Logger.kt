@@ -17,26 +17,32 @@ object Logger {
     }
 
     private val timeFormat = SimpleDateFormat("HH:mm:ss.SSS", Locale.getDefault())
-    private val logEntries = mutableListOf<String>()
+    private val logEntries = ArrayDeque<String>()
     private var listener: ((List<String>) -> Unit)? = null
+    private var entryListener: ((String) -> Unit)? = null
+    private var clearedListener: (() -> Unit)? = null
 
     @Synchronized
     fun log(tag: String, message: String) {
         val timestamp = timeFormat.format(Date())
         val sourceFile = resolveCallerFileName()
         val entry = "[$timestamp] [$sourceFile] [$tag] $message"
-        logEntries.add(entry)
-        if (logEntries.size > 1000) {
-            logEntries.removeAt(0)
+        logEntries.addLast(entry)
+        while (logEntries.size > MainActivity.logMaxLines) {
+            logEntries.removeFirst()
         }
-        val copy = logEntries.toList()
-        val handler = mainHandler
-        if (handler != null) {
-            handler.post {
-                listener?.invoke(copy)
+        entryListener?.invoke(entry)
+        val activeListListener = listener
+        if (activeListListener != null) {
+            val copy = logEntries.toList()
+            val handler = mainHandler
+            if (handler != null) {
+                handler.post {
+                    activeListListener.invoke(copy)
+                }
+            } else {
+                activeListListener.invoke(copy)
             }
-        } else {
-            listener?.invoke(copy)
         }
     }
 
@@ -68,19 +74,31 @@ object Logger {
     @Synchronized
     fun clear() {
         logEntries.clear()
-        val handler = mainHandler
-        if (handler != null) {
-            handler.post {
-                listener?.invoke(emptyList())
+        clearedListener?.invoke()
+        val activeListListener = listener
+        if (activeListListener != null) {
+            val handler = mainHandler
+            if (handler != null) {
+                handler.post {
+                    activeListListener.invoke(emptyList())
+                }
+            } else {
+                activeListListener.invoke(emptyList())
             }
-        } else {
-            listener?.invoke(emptyList())
         }
+    }
+
+    @Synchronized
+    fun setEntryListener(onLine: ((String) -> Unit)?, onCleared: (() -> Unit)?): List<String> {
+        entryListener = onLine
+        clearedListener = onCleared
+        return logEntries.toList()
     }
 
     @Synchronized
     fun setListener(callback: ((List<String>) -> Unit)?) {
         listener = callback
+        if (callback == null) return
         val copy = logEntries.toList()
         val handler = mainHandler
         if (handler != null) {

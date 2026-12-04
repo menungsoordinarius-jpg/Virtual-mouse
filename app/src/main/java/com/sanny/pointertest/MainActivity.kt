@@ -10,6 +10,8 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.text.TextUtils
 import android.util.DisplayMetrics
@@ -19,6 +21,7 @@ import android.view.View
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.widget.AppCompatTextView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.sanny.pointertest.databinding.ActivityMainBinding
@@ -29,14 +32,80 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import rikka.shizuku.Shizuku
+import java.util.Locale
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicInteger
 
 class MainActivity : AppCompatActivity() {
+
+    companion object {
+        const val logMaxLines: Int = 20_000
+        const val logVisibleLines: Int = 200
+        const val logFlushIntervalMs: Long = 500L
+        const val logStatsIntervalMs: Long = 10_000L
+    }
 
     private lateinit var binding: ActivityMainBinding
     private var countdownJob: Job? = null
     private val SHIZUKU_REQ_CODE = 1001
     private var isUpdatingMouseModeSwitch = false
     private var isUpdatingHoverRealtimeSwitch = false
+
+    private val logBuffer = ArrayDeque<String>()
+    private val pendingLogQueue = ConcurrentLinkedQueue<String>()
+    private val pendingLogQueueCount = AtomicInteger(0)
+    private val logConsoleHandler = Handler(Looper.getMainLooper())
+    @Volatile
+    private var isLogConsoleVisible = false
+    private var isLogFlushScheduled = false
+    private var isLogStatsScheduled = false
+    private var consoleFlushCount = 0
+    private var consoleFlushTotalNs = 0L
+    private var consoleFlushMaxNs = 0L
+    private val consoleMaxQueueSeen = AtomicInteger(0)
+
+    private val logFlushRunnable = object : Runnable {
+        override fun run() {
+            isLogFlushScheduled = false
+            if (!isLogConsoleVisible || isDestroyed || isFinishing) return
+            flushLogQueueToConsole(forceRefresh = false)
+            if (isLogConsoleVisible) {
+                scheduleNextLogFlush()
+            }
+        }
+    }
+
+    private val logStatsRunnable = object : Runnable {
+        override fun run() {
+            isLogStatsScheduled = false
+            if (!isLogConsoleVisible || isDestroyed || isFinishing) return
+            val flushes = consoleFlushCount
+            val avgMs = if (flushes > 0) (consoleFlushTotalNs / 1_000_000.0) / flushes else 0.0
+            val maxMs = if (flushes > 0) consoleFlushMaxNs / 1_000_000.0 else 0.0
+            val bufferLines = logBuffer.size
+            val maxQueue = maxOf(consoleMaxQueueSeen.getAndSet(0), pendingLogQueueCount.get())
+
+            consoleFlushCount = 0
+            consoleFlushTotalNs = 0L
+            consoleFlushMaxNs = 0L
+
+            Logger.log(
+                "LogConsole",
+                String.format(
+                    Locale.US,
+                    "flush=%d | %.2f/%.2f ms | barisBuffer=%d | antreanMaks=%d",
+                    flushes,
+                    avgMs,
+                    maxMs,
+                    bufferLines,
+                    maxQueue
+                )
+            )
+            if (isLogConsoleVisible) {
+                scheduleNextLogStats()
+            }
+        }
+    }
 
     private val overlayPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -100,6 +169,14 @@ class MainActivity : AppCompatActivity() {
         updateShizukuStatus()
     }
 
+    override fun onStart() {
+        super.onStart()
+        isLogConsoleVisible = true
+        flushLogQueueToConsole(forceRefresh = true)
+        scheduleNextLogFlush()
+        scheduleNextLogStats()
+    }
+
     override fun onResume() {
         super.onResume()
         updateShizukuStatus()
@@ -108,10 +185,20 @@ class MainActivity : AppCompatActivity() {
         updateHoverRealtimeSwitch(HoverRealtimeSettings.read(this))
     }
 
+    override fun onStop() {
+        isLogConsoleVisible = false
+        cancelLogConsoleCallbacks()
+        drainPendingLogsToBuffer()
+        super.onStop()
+    }
+
     override fun onDestroy() {
         super.onDestroy()
+        isLogConsoleVisible = false
+        cancelLogConsoleCallbacks()
         countdownJob?.cancel()
         removeShizukuListeners()
+        Logger.setEntryListener(null, null)
         Logger.setListener(null)
         OverlayManager.onOverlayStateChanged = null
     }
@@ -1064,16 +1151,142 @@ class MainActivity : AppCompatActivity() {
     // Log Console Setup
     // ==========================================
 
-    private fun setupLogConsole() {
-        Logger.setListener { logs ->
-            binding.tvLogContent.text = logs.joinToString("\n")
+    private fun enqueueLogLine(line: String) {
+        pendingLogQueue.add(line)
+        val qSize = pendingLogQueueCount.incrementAndGet()
+        while (true) {
+            val prev = consoleMaxQueueSeen.get()
+            if (qSize <= prev || consoleMaxQueueSeen.compareAndSet(prev, qSize)) break
+        }
+        if (!isLogConsoleVisible && qSize > logMaxLines) {
+            if (pendingLogQueue.poll() != null) {
+                pendingLogQueueCount.decrementAndGet()
+            }
+        }
+    }
+
+    private fun scheduleNextLogFlush() {
+        if (!isLogConsoleVisible || isLogFlushScheduled) return
+        isLogFlushScheduled = true
+        logConsoleHandler.postDelayed(logFlushRunnable, logFlushIntervalMs)
+    }
+
+    private fun scheduleNextLogStats() {
+        if (!isLogConsoleVisible || isLogStatsScheduled) return
+        isLogStatsScheduled = true
+        logConsoleHandler.postDelayed(logStatsRunnable, logStatsIntervalMs)
+    }
+
+    private fun cancelLogConsoleCallbacks() {
+        isLogFlushScheduled = false
+        isLogStatsScheduled = false
+        logConsoleHandler.removeCallbacks(logFlushRunnable)
+        logConsoleHandler.removeCallbacks(logStatsRunnable)
+    }
+
+    private fun drainPendingLogsToBuffer(): Int {
+        val snapshotSize = pendingLogQueueCount.get()
+        if (snapshotSize > 0) {
+            while (true) {
+                val prev = consoleMaxQueueSeen.get()
+                if (snapshotSize <= prev || consoleMaxQueueSeen.compareAndSet(prev, snapshotSize)) break
+            }
+        }
+        var drained = 0
+        while (true) {
+            val line = pendingLogQueue.poll() ?: break
+            pendingLogQueueCount.decrementAndGet()
+            drained++
+            logBuffer.addLast(line)
+            while (logBuffer.size > logMaxLines) {
+                logBuffer.removeFirst()
+            }
+        }
+        return drained
+    }
+
+    private fun buildVisibleLogText(): String {
+        val size = logBuffer.size
+        if (size == 0) return ""
+        val startIdx = (size - logVisibleLines).coerceAtLeast(0)
+        val sb = StringBuilder()
+        for (i in startIdx until size) {
+            if (i > startIdx) sb.append('\n')
+            sb.append(logBuffer[i])
+        }
+        return sb.toString()
+    }
+
+    private fun buildFullLogText(): String {
+        if (logBuffer.isEmpty()) return ""
+        val sb = StringBuilder()
+        for (i in 0 until logBuffer.size) {
+            if (i > 0) sb.append('\n')
+            sb.append(logBuffer[i])
+        }
+        return sb.toString()
+    }
+
+    private fun isScrollViewAtBottom(): Boolean {
+        val scrollView = binding.scrollLog
+        if (scrollView.childCount == 0) return true
+        val child = scrollView.getChildAt(0)
+        val diff = child.bottom - (scrollView.height + scrollView.scrollY)
+        return diff <= 24
+    }
+
+    private fun flushLogQueueToConsole(forceRefresh: Boolean) {
+        val drained = drainPendingLogsToBuffer()
+        if (!isLogConsoleVisible) return
+        if (drained == 0 && !forceRefresh) return
+
+        val wasAtBottom = isScrollViewAtBottom()
+        val startNs = System.nanoTime()
+        binding.tvLogContent.text = buildVisibleLogText()
+        if (wasAtBottom) {
             binding.scrollLog.post {
-                binding.scrollLog.fullScroll(View.FOCUS_DOWN)
+                if (isLogConsoleVisible && !isDestroyed && !isFinishing) {
+                    binding.scrollLog.fullScroll(View.FOCUS_DOWN)
+                }
+            }
+        }
+        val elapsedNs = (System.nanoTime() - startNs).coerceAtLeast(0L)
+        consoleFlushCount++
+        consoleFlushTotalNs += elapsedNs
+        if (elapsedNs > consoleFlushMaxNs) {
+            consoleFlushMaxNs = elapsedNs
+        }
+    }
+
+    private fun setupLogConsole() {
+        (binding.tvLogContent as? AppCompatTextView)?.isEmojiCompatEnabled = false
+
+        val initialSnapshot = Logger.setEntryListener(
+            onLine = { line ->
+                enqueueLogLine(line)
+            },
+            onCleared = {
+                pendingLogQueue.clear()
+                pendingLogQueueCount.set(0)
+                logConsoleHandler.post {
+                    logBuffer.clear()
+                    if (isLogConsoleVisible && !isDestroyed && !isFinishing) {
+                        binding.tvLogContent.text = ""
+                    }
+                }
+            }
+        )
+        logBuffer.clear()
+        for (line in initialSnapshot) {
+            logBuffer.addLast(line)
+            while (logBuffer.size > logMaxLines) {
+                logBuffer.removeFirst()
             }
         }
 
         binding.btnCopyLog.setOnClickListener {
-            val logs = Logger.getLogs()
+            drainPendingLogsToBuffer()
+            val logs = buildFullLogText()
             if (logs.isBlank()) {
                 Toast.makeText(this, "Log masih kosong", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
@@ -1086,7 +1299,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.btnClearLog.setOnClickListener {
+            pendingLogQueue.clear()
+            pendingLogQueueCount.set(0)
+            logBuffer.clear()
             Logger.clear()
+            binding.tvLogContent.text = ""
             Toast.makeText(this, "Log dibersihkan", Toast.LENGTH_SHORT).show()
         }
     }
