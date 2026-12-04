@@ -16,7 +16,6 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.hardware.display.DisplayManager
-import android.media.AudioAttributes
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Debug
@@ -27,10 +26,6 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
-import android.os.VibrationAttributes
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.os.VibratorManager
 import android.util.DisplayMetrics
 import android.view.Gravity
 import android.view.MotionEvent
@@ -99,7 +94,6 @@ class PointerService : Service() {
     private var isServiceDestroyed: Boolean = false
 
     private var sensorManager: SensorManager? = null
-    private var shakeVibrator: Vibrator? = null
     private var shakeHandlerThread: HandlerThread? = null
     private var shakeHandler: Handler? = null
     @Volatile
@@ -133,6 +127,10 @@ class PointerService : Service() {
     private var gestureLastRealtimeHoverTimeMs: Long = 0L
     private var zoneDisabledByNoHole: Boolean = false
     private var zoneDisabledByMouseTouch: Boolean = false
+    private var isTouchActiveInZone: Boolean = false
+    private var appliedZoneKeyboardVisible: Boolean = false
+    private var appliedZoneKeyboardHeightPx: Int = 0
+    private var pendingZoneKeyboardResize: Boolean = false
 
     private class GesturePerfSession {
         @Volatile
@@ -533,7 +531,6 @@ class PointerService : Service() {
                         windowDurationMs
                     )
                 )
-                triggerShakeVibrationImmediate()
                 mainHandler.post {
                     handleShakeStopTriggered()
                 }
@@ -541,62 +538,6 @@ class PointerService : Service() {
         }
 
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
-    }
-
-    private fun initShakeVibrator() {
-        try {
-            val appCtx = applicationContext
-            val vib = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val vm = appCtx.getSystemService(VibratorManager::class.java)
-                vm?.defaultVibrator
-            } else {
-                @Suppress("DEPRECATION")
-                appCtx.getSystemService(Vibrator::class.java)
-            }
-            shakeVibrator = vib
-            val hasVib = vib?.hasVibrator() ?: false
-            val hasAmp = vib?.hasAmplitudeControl() ?: false
-            Logger.log(
-                "Vibrate",
-                "hasVibrator=$hasVib | hasAmplitudeControl=$hasAmp | api=${Build.VERSION.SDK_INT}"
-            )
-            if (!hasVib) {
-                Logger.log("Vibrate", "perangkat melaporkan tidak ada motor getar")
-            }
-        } catch (e: Exception) {
-            Logger.log("Vibrate", "gagal: ${e.javaClass.simpleName}: ${e.message}")
-        }
-    }
-
-    private fun triggerShakeVibrationImmediate() {
-        try {
-            val vib = shakeVibrator
-            if (vib == null || !vib.hasVibrator()) {
-                Logger.log("Vibrate", "perangkat melaporkan tidak ada motor getar")
-                return
-            }
-            val effect = VibrationEffect.createWaveform(PointerConfig.shakeVibratePattern, -1)
-            Logger.log("Vibrate", "dipanggil dari thread=${Thread.currentThread().name}")
-            val startMs = SystemClock.uptimeMillis()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                val attrs = VibrationAttributes.Builder()
-                    .setUsage(VibrationAttributes.USAGE_ALARM)
-                    .build()
-                vib.vibrate(effect, attrs)
-            } else {
-                @Suppress("DEPRECATION")
-                val audioAttrs = AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ALARM)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .build()
-                @Suppress("DEPRECATION")
-                vib.vibrate(effect, audioAttrs)
-            }
-            val durationMs = (SystemClock.uptimeMillis() - startMs).coerceAtLeast(0L)
-            Logger.log("Vibrate", "selesai, tanpa exception, durasi panggilan=$durationMs")
-        } catch (e: Exception) {
-            Logger.log("Vibrate", "gagal: ${e.javaClass.simpleName}: ${e.message}")
-        }
     }
 
     private fun registerShakeDetector() {
@@ -873,7 +814,6 @@ class PointerService : Service() {
         startMainHeartbeat()
         startWatchdog()
         startPeriodicMemoryAndGcMonitor()
-        initShakeVibrator()
         registerShakeDetector()
     }
 
@@ -931,7 +871,6 @@ class PointerService : Service() {
             stopWatchdog()
             teardownThermalMonitor()
             unregisterShakeDetector()
-            shakeVibrator = null
             stopMainHeartbeat()
             restoreZoneTouchableOnCleanup(logIfMouseWasDisabled = true)
             mainHandler.removeCallbacksAndMessages(null)
@@ -1208,6 +1147,7 @@ class PointerService : Service() {
                 touchZoneLayoutParams?.flags ?: 0
             }
             onTouchDownTimestamp = { downMs ->
+                isTouchActiveInZone = true
                 lastTouchDownTimeMs = downMs
                 gestureFlagSetTimeMs = 0L
                 gestureLastRealtimeHoverTimeMs = 0L
@@ -1223,6 +1163,10 @@ class PointerService : Service() {
             }
             onTouchUpTimestamp = { upMs ->
                 activeGesturePerfSession?.actionUpTimeMs = upMs
+            }
+            onTouchEndedOrCanceled = {
+                isTouchActiveInZone = false
+                checkPendingActionsBetweenGestures()
             }
             onNormalGesturePerfEnd = {
                 val session = activeGesturePerfSession
@@ -1277,8 +1221,8 @@ class PointerService : Service() {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
-        val currentKeyboardHeight = KeyboardDetector.keyboardHeight.value
-        val initialHeight = (screenHeight - currentKeyboardHeight).coerceAtLeast(1)
+        val effectiveKbHeight = effectiveKeyboardHeightPx(KeyboardDetector.keyboardHeight.value)
+        val initialHeight = (screenHeight - effectiveKbHeight).coerceAtLeast(1)
 
         // FLAG_NOT_FOCUSABLE, transparan, menangkap semua sentuhan
         val lp = WindowManager.LayoutParams(
@@ -1302,6 +1246,10 @@ class PointerService : Service() {
         lastZoneRestoredTimeMs = 0L
         zoneDisabledByNoHole = false
         zoneDisabledByMouseTouch = false
+        isTouchActiveInZone = false
+        appliedZoneKeyboardVisible = effectiveKbHeight > 0
+        appliedZoneKeyboardHeightPx = effectiveKbHeight
+        pendingZoneKeyboardResize = false
 
         try {
             val wm = targetWm ?: throw IllegalStateException("WindowManager tidak tersedia")
@@ -1323,6 +1271,10 @@ class PointerService : Service() {
         isZoneTouchable = true
         zoneDisabledByNoHole = false
         zoneDisabledByMouseTouch = false
+        isTouchActiveInZone = false
+        pendingZoneKeyboardResize = false
+        appliedZoneKeyboardVisible = false
+        appliedZoneKeyboardHeightPx = 0
         val wm = touchZoneWindowManager ?: windowManager
         touchZoneView?.let { view ->
             view.onMouseTouchRestoreRequest = null
@@ -1330,6 +1282,7 @@ class PointerService : Service() {
             view.zoneLayoutFlagsProvider = null
             view.onTouchDownTimestamp = null
             view.onTouchUpTimestamp = null
+            view.onTouchEndedOrCanceled = null
             view.onNormalGesturePerfEnd = null
             view.cancelDiagnosticsProvider = null
             view.cancelHoverRealtimeDiagProvider = null
@@ -1354,17 +1307,7 @@ class PointerService : Service() {
                 }
             }
 
-            touchZoneView?.let { view ->
-                touchZoneLayoutParams?.let { lp ->
-                    val kbHeight = KeyboardDetector.keyboardHeight.value
-                    val targetHeight = (screenHeight - kbHeight).coerceAtLeast(1)
-                    lp.width = screenWidth
-                    lp.height = targetHeight
-                    (touchZoneWindowManager ?: windowManager)?.let { wm ->
-                        timedUpdateViewLayout(wm, view, lp, "zona", "updateWindowLayouts")
-                    }
-                }
-            }
+            syncTouchZoneKeyboardLayout(fromRotationOrDisplay = true)
         } catch (t: Throwable) {
             Logger.log("Pointer", "Error updateViewLayout: ${t.message}")
         }
@@ -2409,6 +2352,78 @@ class PointerService : Service() {
     // Keyboard Height Observation
     // ==========================================
 
+    private fun effectiveKeyboardHeightPx(rawKbHeight: Int): Int {
+        return if (rawKbHeight >= PointerConfig.keyboardMinHeightPx) rawKbHeight else 0
+    }
+
+    private fun rotationDegreesString(): String = when (lastRotation) {
+        Surface.ROTATION_0 -> "0°"
+        Surface.ROTATION_90 -> "90°"
+        Surface.ROTATION_180 -> "180°"
+        Surface.ROTATION_270 -> "270°"
+        else -> "$lastRotation"
+    }
+
+    private fun syncTouchZoneKeyboardLayout(fromRotationOrDisplay: Boolean = false) {
+        val view = touchZoneView ?: return
+        val lp = touchZoneLayoutParams ?: return
+
+        val effectiveKbHeight = effectiveKeyboardHeightPx(KeyboardDetector.keyboardHeight.value)
+        val kbVisible = effectiveKbHeight > 0
+        val targetHeight = (screenHeight - effectiveKbHeight).coerceAtLeast(1)
+
+        val stateOrHeightChanged = (kbVisible != appliedZoneKeyboardVisible) ||
+            (effectiveKbHeight != appliedZoneKeyboardHeightPx)
+        val dimensionsChanged = (lp.width != screenWidth) || (lp.height != targetHeight)
+
+        if (!stateOrHeightChanged && !dimensionsChanged) {
+            pendingZoneKeyboardResize = false
+            return
+        }
+
+        if (!fromRotationOrDisplay && isTouchActiveInZone) {
+            if (!pendingZoneKeyboardResize) {
+                pendingZoneKeyboardResize = true
+                Logger.log("TouchZone", "Perubahan zona ditunda sampai jari diangkat")
+            }
+            return
+        }
+
+        pendingZoneKeyboardResize = false
+        lp.width = screenWidth
+        lp.height = targetHeight
+        try {
+            (touchZoneWindowManager ?: windowManager)?.let { wm ->
+                timedUpdateViewLayout(
+                    wm,
+                    view,
+                    lp,
+                    "zona",
+                    if (fromRotationOrDisplay) {
+                        "updateWindowLayouts(kb=${effectiveKbHeight}px)"
+                    } else {
+                        "observeKeyboardHeight(kb=${effectiveKbHeight}px)"
+                    }
+                )
+            }
+            val prevVisible = appliedZoneKeyboardVisible
+            val prevKbHeight = appliedZoneKeyboardHeightPx
+            appliedZoneKeyboardVisible = kbVisible
+            appliedZoneKeyboardHeightPx = effectiveKbHeight
+
+            if (kbVisible && (!prevVisible || prevKbHeight != effectiveKbHeight || fromRotationOrDisplay)) {
+                Logger.log(
+                    "TouchZone",
+                    "Zona dipersempit | keyboard=${effectiveKbHeight}px | zona=${screenWidth}x${targetHeight}px | rotasi=${rotationDegreesString()}"
+                )
+            } else if (!kbVisible && prevVisible) {
+                Logger.log("TouchZone", "Zona layar penuh dipulihkan")
+            }
+        } catch (t: Throwable) {
+            Logger.log("Pointer", "Gagal update tinggi zona sentuh: ${t.message}")
+        }
+    }
+
     private fun observeKeyboardHeight() {
         if (!KeyboardDetector.isServiceConnected.value) {
             Logger.log(
@@ -2418,26 +2433,8 @@ class PointerService : Service() {
         }
 
         serviceScope.launch {
-            KeyboardDetector.keyboardHeight.collect { kbHeight ->
-                val targetHeight = (screenHeight - kbHeight).coerceAtLeast(1)
-                touchZoneView?.let { view ->
-                    touchZoneLayoutParams?.let { lp ->
-                        if (lp.height != targetHeight) {
-                            lp.height = targetHeight
-                            try {
-                                (touchZoneWindowManager ?: windowManager)?.let { wm ->
-                                    timedUpdateViewLayout(wm, view, lp, "zona", "observeKeyboardHeight(kb=${kbHeight}px)")
-                                }
-                                Logger.log(
-                                    "Pointer",
-                                    "Tinggi zona sentuh disesuaikan: ${targetHeight}px (Keyboard: ${kbHeight}px)"
-                                )
-                            } catch (t: Throwable) {
-                                Logger.log("Pointer", "Gagal update tinggi zona sentuh: ${t.message}")
-                            }
-                        }
-                    }
-                }
+            KeyboardDetector.keyboardHeight.collect {
+                syncTouchZoneKeyboardLayout(fromRotationOrDisplay = false)
             }
         }
     }
@@ -2503,6 +2500,16 @@ class PointerService : Service() {
         ) {
             pendingReturnToNormalOnShizukuDead = false
             PointerModeController.forceReturnToNormalFromShizukuLoss()
+        }
+
+        if (pendingZoneKeyboardResize &&
+            !isTouchActiveInZone &&
+            !isHoldActive &&
+            !isMouseButtonHeldInQueue &&
+            !engine.isHolding &&
+            !engine.isGestureActive
+        ) {
+            syncTouchZoneKeyboardLayout(fromRotationOrDisplay = false)
         }
 
         if (pendingWindowRecreate &&

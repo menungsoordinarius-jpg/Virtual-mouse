@@ -72,8 +72,8 @@ object PointerConfig {
     /** Jendela waktu untuk menghitung jumlah goyangan (ms) */
     const val shakeWindowMs: Long = 1200L
 
-    /** Pola getaran penanda saat goyang untuk berhenti terpicu (ms) */
-    val shakeVibratePattern: LongArray = longArrayOf(0L, 120L, 80L, 120L, 80L, 200L)
+    /** Tinggi minimum jendela IME agar keyboard dianggap tampil (px) */
+    const val keyboardMinHeightPx: Int = 100
 
     /**
      * Menghitung faktor pengali pergerakan (gain) berdasarkan kecepatan sentuhan jari (px/ms).

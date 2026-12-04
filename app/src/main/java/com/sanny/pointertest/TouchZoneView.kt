@@ -49,6 +49,7 @@ class TouchZoneView(
     var zoneLayoutFlagsProvider: (() -> Int)? = null
     var onTouchDownTimestamp: ((Long) -> Unit)? = null
     var onTouchUpTimestamp: ((Long) -> Unit)? = null
+    var onTouchEndedOrCanceled: (() -> Unit)? = null
     var onNormalGesturePerfEnd: (() -> Unit)? = null
     var cancelDiagnosticsProvider: ((Long) -> String)? = null
     var cancelHoverRealtimeDiagProvider: ((Long) -> String?)? = null
@@ -180,10 +181,31 @@ class TouchZoneView(
         }
     }
 
+    private fun isHoleInsideZone(x: Float, y: Float, zoneWidth: Int, zoneHeight: Int): Boolean {
+        if (zoneWidth <= 0 || zoneHeight <= 0) return false
+        val cx = x.toInt()
+        val cy = y.toInt()
+        return (cx + HOLE_HALF_SIZE_PX) > 0 &&
+            (cx - HOLE_HALF_SIZE_PX) < zoneWidth &&
+            (cy + HOLE_HALF_SIZE_PX) > 0 &&
+            (cy - HOLE_HALF_SIZE_PX) < zoneHeight
+    }
+
     fun updatePointerHole(x: Float, y: Float) {
         holePointerX = x
         holePointerY = y
         if (!isHoleModeActive) return
+
+        val zoneWidth = width
+        val zoneHeight = height
+        if (zoneWidth > 0 && zoneHeight > 0 &&
+            !isHoleInsideZone(x, y, zoneWidth, zoneHeight) &&
+            holeRect.isEmpty
+        ) {
+            mainHandler.removeCallbacks(trailingLayoutRunnable)
+            pendingTrailingUpdate = false
+            return
+        }
 
         val now = SystemClock.uptimeMillis()
         val elapsed = now - lastHoleUpdateTimeMs
@@ -261,14 +283,25 @@ class TouchZoneView(
 
             val cx = holePointerX.toInt()
             val cy = holePointerY.toInt()
-            // Kotak 8x8 px berpusat di (pointerX, pointerY)
-            holeRect.set(
-                cx - HOLE_HALF_SIZE_PX,
-                cy - HOLE_HALF_SIZE_PX,
-                cx + HOLE_HALF_SIZE_PX,
-                cy + HOLE_HALF_SIZE_PX
-            )
-            region.op(holeRect, Region.Op.DIFFERENCE)
+            val left = cx - HOLE_HALF_SIZE_PX
+            val top = cy - HOLE_HALF_SIZE_PX
+            val right = cx + HOLE_HALF_SIZE_PX
+            val bottom = cy + HOLE_HALF_SIZE_PX
+
+            if (right > 0 && left < zoneWidth && bottom > 0 && top < zoneHeight) {
+                // Kotak 8x8 px berpusat di (pointerX, pointerY), dibatasi di dalam jendela zona
+                holeRect.set(
+                    left.coerceIn(0, zoneWidth),
+                    top.coerceIn(0, zoneHeight),
+                    right.coerceIn(0, zoneWidth),
+                    bottom.coerceIn(0, zoneHeight)
+                )
+                if (!holeRect.isEmpty) {
+                    region.op(holeRect, Region.Op.DIFFERENCE)
+                }
+            } else {
+                holeRect.setEmpty()
+            }
 
             setTouchableInsetsMethod?.invoke(insets, TOUCHABLE_INSETS_REGION)
             lastHoleUpdatedTimeMs = SystemClock.uptimeMillis()
@@ -546,6 +579,7 @@ class TouchZoneView(
                 if (engine.mode == PointerMode.NORMAL) {
                     onNormalGesturePerfEnd?.invoke()
                 }
+                onTouchEndedOrCanceled?.invoke()
             }
         }
     }
