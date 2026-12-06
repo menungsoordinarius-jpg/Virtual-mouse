@@ -4,6 +4,9 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Intent
 import android.graphics.Rect
+import android.os.Build
+import android.util.DisplayMetrics
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityWindowInfo
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -80,10 +83,31 @@ class KeyboardAccessibilityService : AccessibilityService() {
         BackendSelector.evaluate()
     }
 
+    private fun getRealScreenDimensions(): Pair<Int, Int> {
+        return try {
+            val wm = getSystemService(WindowManager::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val bounds = wm.maximumWindowMetrics.bounds
+                bounds.width() to bounds.height()
+            } else {
+                val metrics = DisplayMetrics()
+                @Suppress("DEPRECATION")
+                wm.defaultDisplay.getRealMetrics(metrics)
+                metrics.widthPixels to metrics.heightPixels
+            }
+        } catch (_: Throwable) {
+            val dm = resources.displayMetrics
+            dm.widthPixels to dm.heightPixels
+        }
+    }
+
     private fun checkKeyboardWindows() {
         try {
             val windowList = windows
             var detectedImeHeight = 0
+            var imeVisible = false
+            var imeFocused = false
+            val imeBounds = Rect()
             if (windowList != null) {
                 for (window in windowList) {
                     if (window.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
@@ -92,10 +116,21 @@ class KeyboardAccessibilityService : AccessibilityService() {
                         if (height > 0) {
                             detectedImeHeight = height
                         }
+                        imeVisible = height > 0 && tempRect.width() > 0
+                        imeFocused = window.isFocused
+                        imeBounds.set(tempRect)
                     }
                 }
             }
-            KeyboardDetector.updateKeyboardHeight(detectedImeHeight)
+            val (screenW, screenH) = getRealScreenDimensions()
+            KeyboardDetector.updateKeyboardState(
+                heightPx = detectedImeHeight,
+                visible = imeVisible,
+                bounds = imeBounds,
+                screenWidth = screenW,
+                screenHeight = screenH,
+                isFocused = imeFocused
+            )
         } catch (t: Throwable) {
             Logger.log("KeyboardDetector", "Error memeriksa jendela IME: ${t.message}")
         }

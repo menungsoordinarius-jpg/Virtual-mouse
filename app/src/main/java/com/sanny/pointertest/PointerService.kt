@@ -1307,7 +1307,10 @@ class PointerService : Service() {
                 }
             }
 
-            syncTouchZoneKeyboardLayout(fromRotationOrDisplay = true)
+            syncTouchZoneKeyboardLayout(
+                fromRotationOrDisplay = true,
+                callerName = "updateWindowLayouts"
+            )
         } catch (t: Throwable) {
             Logger.log("Pointer", "Error updateViewLayout: ${t.message}")
         }
@@ -2364,7 +2367,10 @@ class PointerService : Service() {
         else -> "$lastRotation"
     }
 
-    private fun syncTouchZoneKeyboardLayout(fromRotationOrDisplay: Boolean = false) {
+    private fun syncTouchZoneKeyboardLayout(
+        fromRotationOrDisplay: Boolean = false,
+        callerName: String = "syncTouchZoneKeyboardLayout"
+    ) {
         val view = touchZoneView ?: return
         val lp = touchZoneLayoutParams ?: return
 
@@ -2411,6 +2417,20 @@ class PointerService : Service() {
             appliedZoneKeyboardVisible = kbVisible
             appliedZoneKeyboardHeightPx = effectiveKbHeight
 
+            if (stateOrHeightChanged || kbVisible) {
+                val kbBounds = KeyboardDetector.getSnapshot().bounds
+                val zoneLeft = lp.x
+                val zoneTop = lp.y
+                val zoneRight = zoneLeft + lp.width
+                val zoneBottom = zoneTop + lp.height
+                Logger.log(
+                    "TouchZone",
+                    "Zona diubah | zona=$zoneLeft,$zoneTop,$zoneRight,$zoneBottom | " +
+                        "batasKeyboard=${kbBounds.left},${kbBounds.top},${kbBounds.right},${kbBounds.bottom} | " +
+                        "alasan=$callerName"
+                )
+            }
+
             if (kbVisible && (!prevVisible || prevKbHeight != effectiveKbHeight || fromRotationOrDisplay)) {
                 Logger.log(
                     "TouchZone",
@@ -2434,7 +2454,10 @@ class PointerService : Service() {
 
         serviceScope.launch {
             KeyboardDetector.keyboardHeight.collect {
-                syncTouchZoneKeyboardLayout(fromRotationOrDisplay = false)
+                syncTouchZoneKeyboardLayout(
+                    fromRotationOrDisplay = false,
+                    callerName = "observeKeyboardHeight"
+                )
             }
         }
     }
@@ -2509,7 +2532,10 @@ class PointerService : Service() {
             !engine.isHolding &&
             !engine.isGestureActive
         ) {
-            syncTouchZoneKeyboardLayout(fromRotationOrDisplay = false)
+            syncTouchZoneKeyboardLayout(
+                fromRotationOrDisplay = false,
+                callerName = "checkPendingActionsBetweenGestures"
+            )
         }
 
         if (pendingWindowRecreate &&

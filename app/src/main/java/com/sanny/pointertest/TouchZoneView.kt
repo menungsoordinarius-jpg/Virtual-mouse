@@ -86,6 +86,7 @@ class TouchZoneView(
     private var moveHistoricalMax: Int = 0
 
     private val holeRect = Rect()
+    private val screenLocationTemp = IntArray(2)
 
     private var computeInsetsProxy: Any? = null
     private var removeListenerMethod: Method? = null
@@ -482,6 +483,40 @@ class TouchZoneView(
                             "tool=${toolTypeToString(event.getToolType(0))} src=${sourceToString(event.source)} " +
                             "x=${event.getX(0).toInt()} y=${event.getY(0).toInt()} +0ms"
                     )
+                    getLocationOnScreen(screenLocationTemp)
+                    val zoneLeft = screenLocationTemp[0]
+                    val zoneTop = screenLocationTemp[1]
+                    val zoneRight = zoneLeft + width
+                    val zoneBottom = zoneTop + height
+                    val fingerScreenX = event.rawX.toInt()
+                    val fingerScreenY = event.rawY.toInt()
+                    val kbSnapshot = KeyboardDetector.getSnapshot()
+                    val hasKbBounds = kbSnapshot.visible && !kbSnapshot.bounds.isEmpty
+                    val kbBoundsStr = if (hasKbBounds) {
+                        "${kbSnapshot.bounds.left},${kbSnapshot.bounds.top},${kbSnapshot.bounds.right},${kbSnapshot.bounds.bottom}"
+                    } else {
+                        "tidak ada"
+                    }
+                    val insideKeyboard = hasKbBounds && kbSnapshot.bounds.contains(fingerScreenX, fingerScreenY)
+                    val sinceKbUpdateStr = if (kbSnapshot.updatedAtUptimeMs > 0L) {
+                        "${(SystemClock.uptimeMillis() - kbSnapshot.updatedAtUptimeMs).coerceAtLeast(0L)} ms"
+                    } else {
+                        "belum"
+                    }
+                    Logger.log(
+                        "TouchZone",
+                        "DOWN | jari=($fingerScreenX,$fingerScreenY) | " +
+                            "zona=$zoneLeft,$zoneTop,$zoneRight,$zoneBottom | " +
+                            "batasKeyboardTerakhir=$kbBoundsStr | " +
+                            "didalamKeyboard=${if (insideKeyboard) "ya" else "tidak"} | " +
+                            "sejakUpdateKeyboardTerakhir=$sinceKbUpdateStr"
+                    )
+                    if (insideKeyboard) {
+                        Logger.log(
+                            "TouchZone",
+                            "PERINGATAN: sentuhan masuk zona padahal ada di dalam batas keyboard"
+                        )
+                    }
                 }
                 MotionEvent.ACTION_MOVE -> {
                     if (isTrackingGesture) {
