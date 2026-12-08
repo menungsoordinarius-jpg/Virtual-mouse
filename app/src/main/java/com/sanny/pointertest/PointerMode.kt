@@ -53,6 +53,7 @@ object PointerModeController {
         if (_mode.value != targetMode) {
             _mode.value = targetMode
             Logger.log("Mode", "Mode pointer aktif: ${targetMode.name}")
+            context?.let { BasePointerTileService.requestBothTilesUpdate(it) }
         }
         return true
     }

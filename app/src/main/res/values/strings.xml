@@ -1,4 +1,8 @@
 <resources>
     <string name="app_name">Pointer Test</string>
     <string name="accessibility_service_description">Membaca batas jendela keyboard (IME) untuk menyesuaikan tinggi zona sentuh pointer.</string>
+    <string name="tile_pointer_mouse_label">Pointer Mouse</string>
+    <string name="tile_pointer_normal_label">Pointer Biasa</string>
+    <string name="tile_state_active">Aktif</string>
+    <string name="tile_state_inactive">Mati</string>
 </resources>

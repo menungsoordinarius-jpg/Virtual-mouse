@@ -66,6 +66,36 @@
                 android:resource="@xml/accessibility_service_config" />
         </service>
 
+        <!-- Tile Quick Settings: Pointer Mouse -->
+        <service
+            android:name=".MouseTileService"
+            android:icon="@drawable/ic_tile_pointer_mouse"
+            android:label="@string/tile_pointer_mouse_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+                android:value="true" />
+        </service>
+
+        <!-- Tile Quick Settings: Pointer Biasa -->
+        <service
+            android:name=".NormalTileService"
+            android:icon="@drawable/ic_tile_pointer_normal"
+            android:label="@string/tile_pointer_normal_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+                android:value="true" />
+        </service>
+
     </application>
 
 </manifest>

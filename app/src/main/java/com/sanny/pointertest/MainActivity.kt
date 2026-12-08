@@ -39,6 +39,7 @@ import java.util.concurrent.atomic.AtomicInteger
 class MainActivity : AppCompatActivity() {
 
     companion object {
+        const val EXTRA_START_POINTER_FROM_TILE = "com.sanny.pointertest.EXTRA_START_POINTER_FROM_TILE"
         const val logMaxLines: Int = 20_000
         const val logVisibleLines: Int = 200
         const val logFlushIntervalMs: Long = 500L
@@ -167,6 +168,24 @@ class MainActivity : AppCompatActivity() {
 
         observePointerAndAccessibilityState()
         updateShizukuStatus()
+        handleTileStartIntentIfNeeded(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleTileStartIntentIfNeeded(intent)
+    }
+
+    private fun handleTileStartIntentIfNeeded(launchIntent: Intent?) {
+        if (launchIntent == null) return
+        val fromHistory = (launchIntent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+        if (!fromHistory && launchIntent.getBooleanExtra(EXTRA_START_POINTER_FROM_TILE, false)) {
+            launchIntent.removeExtra(EXTRA_START_POINTER_FROM_TILE)
+            if (!PointerServiceController.isServiceRunning.value) {
+                startPointer()
+            }
+        }
     }
 
     override fun onStart() {

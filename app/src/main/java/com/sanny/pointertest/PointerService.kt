@@ -853,6 +853,7 @@ class PointerService : Service() {
         }
 
         PointerServiceController.setRunning(true)
+        BasePointerTileService.requestBothTilesUpdate(this)
         Logger.log("Pointer", "PointerService berhasil berjalan sebagai Foreground Service.")
         return START_STICKY
     }
@@ -862,6 +863,7 @@ class PointerService : Service() {
         isServiceDestroyed = true
         try {
             PointerServiceController.setRunning(false)
+            BasePointerTileService.requestBothTilesUpdate(this)
             _windowTypeStatus.value = "Tidak aktif"
             engine.cancelAll()
             injectionChannel.close()
@@ -2579,6 +2581,7 @@ class PointerService : Service() {
                 }
                 updateNotification()
                 updateCursorBackendReady()
+                BasePointerTileService.requestBothTilesUpdate(this@PointerService)
             }
         }
     }
