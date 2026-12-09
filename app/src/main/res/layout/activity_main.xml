@@ -1,74 +1,108 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<androidx.coordinatorlayout.widget.CoordinatorLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/rootCoordinator"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#F8FAFC"
-    android:fitsSystemWindows="true"
-    android:orientation="vertical">
+    android:background="?attr/oneUiBackgroundColor"
+    tools:context=".MainActivity">
 
-    <!-- Top App Bar -->
-    <com.google.android.material.appbar.MaterialToolbar
-        android:id="@+id/topAppBar"
+    <com.google.android.material.appbar.AppBarLayout
+        android:id="@+id/appBarLayout"
         android:layout_width="match_parent"
-        android:layout_height="?attr/actionBarSize"
-        android:background="?attr/colorSurface"
-        android:elevation="4dp"
-        app:title="Pointer Test (Shizuku)"
-        app:titleTextColor="#0F172A" />
+        android:layout_height="wrap_content"
+        android:background="?attr/oneUiBackgroundColor"
+        android:elevation="0dp"
+        app:elevation="0dp"
+        app:liftOnScroll="false">
 
-    <ScrollView
+        <com.google.android.material.appbar.CollapsingToolbarLayout
+            android:id="@+id/collapsingToolbar"
+            android:layout_width="match_parent"
+            android:layout_height="180dp"
+            app:collapsedTitleTextAppearance="@style/TextAppearance.PointerTest.CollapsingCollapsed"
+            app:collapsedTitleTextColor="?attr/oneUiTextPrimary"
+            app:contentScrim="?attr/oneUiBackgroundColor"
+            app:expandedTitleGravity="bottom|start"
+            app:expandedTitleMarginBottom="20dp"
+            app:expandedTitleMarginStart="24dp"
+            app:expandedTitleTextAppearance="@style/TextAppearance.PointerTest.CollapsingExpanded"
+            app:expandedTitleTextColor="?attr/oneUiTextPrimary"
+            app:layout_scrollFlags="scroll|exitUntilCollapsed"
+            app:statusBarScrim="?attr/oneUiBackgroundColor"
+            app:title="@string/app_name"
+            app:titleCollapseMode="scale">
+
+            <com.google.android.material.appbar.MaterialToolbar
+                android:id="@+id/topAppBar"
+                android:layout_width="match_parent"
+                android:layout_height="?attr/actionBarSize"
+                app:layout_collapseMode="pin"
+                app:title="@string/app_name"
+                app:titleTextColor="?attr/oneUiTextPrimary" />
+        </com.google.android.material.appbar.CollapsingToolbarLayout>
+    </com.google.android.material.appbar.AppBarLayout>
+
+    <androidx.core.widget.NestedScrollView
         android:id="@+id/mainScrollView"
         android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1"
-        android:fillViewport="true">
+        android:layout_height="match_parent"
+        android:clipToPadding="false"
+        app:layout_behavior="@string/appbar_scrolling_view_behavior">
 
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical"
-            android:padding="16dp">
+            android:paddingStart="16dp"
+            android:paddingTop="8dp"
+            android:paddingEnd="16dp"
+            android:paddingBottom="24dp">
 
-            <!-- BAGIAN 1: Shizuku Status Card -->
+            <!-- Label Kelompok: Status -->
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp"
+                android:paddingBottom="6dp"
+                android:text="@string/section_status"
+                android:textColor="?attr/oneUiTextSecondary"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <!-- Kartu Status -->
             <com.google.android.material.card.MaterialCardView
+                style="@style/Widget.PointerTest.OneUiCard"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginBottom="12dp"
-                app:cardCornerRadius="12dp"
-                app:cardElevation="2dp"
-                app:strokeColor="#E2E8F0"
-                app:strokeWidth="1dp">
+                android:layout_marginBottom="12dp">
 
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:orientation="vertical"
-                    android:padding="14dp">
+                    android:padding="16dp">
 
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="Status Layanan Shizuku"
-                        android:textColor="#0F172A"
-                        android:textSize="15sp"
-                        android:textStyle="bold" />
-
+                    <!-- Baris: Shizuku -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
                         android:gravity="center_vertical"
-                        android:orientation="horizontal">
+                        android:minHeight="36dp"
+                        android:orientation="horizontal"
+                        android:paddingTop="4dp"
+                        android:paddingBottom="8dp">
 
                         <TextView
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
+                            android:layout_marginEnd="8dp"
                             android:layout_weight="1"
-                            android:text="Shizuku Berjalan (pingBinder):"
-                            android:textColor="#475569"
-                            android:textSize="13sp" />
+                            android:text="@string/label_shizuku"
+                            android:textColor="?attr/oneUiTextPrimary"
+                            android:textSize="14sp" />
 
                         <TextView
                             android:id="@+id/tvShizukuRunning"
@@ -76,30 +110,40 @@
                             android:layout_height="wrap_content"
                             android:background="@drawable/bg_status_badge_red"
                             android:paddingStart="10dp"
-                            android:paddingTop="3dp"
+                            android:paddingTop="4dp"
                             android:paddingEnd="10dp"
-                            android:paddingBottom="3dp"
+                            android:paddingBottom="4dp"
                             android:tag="shizuku_running_status"
-                            android:text="Tidak Berjalan"
-                            android:textColor="#991B1B"
+                            android:text="@string/status_not_running"
+                            android:textColor="@color/oneui_chip_red_text"
                             android:textSize="12sp"
                             android:textStyle="bold" />
                     </LinearLayout>
 
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="1dp"
+                        android:layout_marginStart="16dp"
+                        android:background="?attr/oneUiDividerColor" />
+
+                    <!-- Baris: Izin Aplikasi -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
                         android:gravity="center_vertical"
-                        android:orientation="horizontal">
+                        android:minHeight="36dp"
+                        android:orientation="horizontal"
+                        android:paddingTop="8dp"
+                        android:paddingBottom="8dp">
 
                         <TextView
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
+                            android:layout_marginEnd="8dp"
                             android:layout_weight="1"
-                            android:text="Izin Aplikasi (checkPermission):"
-                            android:textColor="#475569"
-                            android:textSize="13sp" />
+                            android:text="@string/label_shizuku_permission"
+                            android:textColor="?attr/oneUiTextPrimary"
+                            android:textSize="14sp" />
 
                         <TextView
                             android:id="@+id/tvShizukuPermission"
@@ -107,124 +151,40 @@
                             android:layout_height="wrap_content"
                             android:background="@drawable/bg_status_badge_red"
                             android:paddingStart="10dp"
-                            android:paddingTop="3dp"
+                            android:paddingTop="4dp"
                             android:paddingEnd="10dp"
-                            android:paddingBottom="3dp"
+                            android:paddingBottom="4dp"
                             android:tag="shizuku_permission_status"
-                            android:text="Belum Diberikan"
-                            android:textColor="#991B1B"
+                            android:text="@string/status_permission_denied"
+                            android:textColor="@color/oneui_chip_red_text"
                             android:textSize="12sp"
                             android:textStyle="bold" />
                     </LinearLayout>
 
-                    <LinearLayout
+                    <View
                         android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
-                        android:orientation="horizontal">
+                        android:layout_height="1dp"
+                        android:layout_marginStart="16dp"
+                        android:background="?attr/oneUiDividerColor" />
 
-                        <Button
-                            android:id="@+id/btnRequestPermission"
-                            style="@style/Widget.Material3.Button"
-                            android:layout_width="0dp"
-                            android:layout_height="44dp"
-                            android:layout_weight="1"
-                            android:tag="request_permission_button"
-                            android:text="Minta Izin Shizuku"
-                            android:textSize="13sp" />
-
-                        <Button
-                            android:id="@+id/btnRefreshStatus"
-                            style="@style/Widget.Material3.Button.OutlinedButton"
-                            android:layout_width="wrap_content"
-                            android:layout_height="44dp"
-                            android:layout_marginStart="8dp"
-                            android:tag="refresh_status_button"
-                            android:text="Segarkan"
-                            android:textSize="13sp" />
-                    </LinearLayout>
-                </LinearLayout>
-            </com.google.android.material.card.MaterialCardView>
-
-            <!-- TAHAP 2: Kontrol Pointer Card -->
-            <com.google.android.material.card.MaterialCardView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginBottom="12dp"
-                app:cardCornerRadius="12dp"
-                app:cardElevation="2dp"
-                app:strokeColor="#CBD5E1"
-                app:strokeWidth="1dp">
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="vertical"
-                    android:padding="14dp">
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="Layanan Pointer &amp; Zona Sentuh (Tahap 2)"
-                        android:textColor="#0F172A"
-                        android:textSize="15sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="2dp"
-                        android:layout_marginBottom="10dp"
-                        android:text="Kursor panah overlay dengan pergerakan relatif, akselerasi mulus 60 fps, deteksi tinggi keyboard IME, dan uji kalibrasi tap."
-                        android:textColor="#64748B"
-                        android:textSize="12sp" />
-
-                    <!-- Status Baris: Pointer Service -->
+                    <!-- Baris: Deteksi Keyboard (Aksesibilitas) -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:gravity="center_vertical"
-                        android:orientation="horizontal">
+                        android:minHeight="36dp"
+                        android:orientation="horizontal"
+                        android:paddingTop="8dp"
+                        android:paddingBottom="8dp">
 
                         <TextView
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
+                            android:layout_marginEnd="8dp"
                             android:layout_weight="1"
-                            android:text="Status Pointer Service:"
-                            android:textColor="#475569"
-                            android:textSize="13sp" />
-
-                        <TextView
-                            android:id="@+id/tvPointerServiceStatus"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:background="@drawable/bg_status_badge_red"
-                            android:paddingStart="10dp"
-                            android:paddingTop="3dp"
-                            android:paddingEnd="10dp"
-                            android:paddingBottom="3dp"
-                            android:tag="pointer_service_status"
-                            android:text="Tidak Aktif"
-                            android:textColor="#991B1B"
-                            android:textSize="12sp"
-                            android:textStyle="bold" />
-                    </LinearLayout>
-
-                    <!-- Status Baris: Aksesibilitas Deteksi Keyboard -->
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:gravity="center_vertical"
-                        android:orientation="horizontal">
-
-                        <TextView
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:text="Deteksi Keyboard (Aksesibilitas):"
-                            android:textColor="#475569"
-                            android:textSize="13sp" />
+                            android:text="@string/label_accessibility_keyboard"
+                            android:textColor="?attr/oneUiTextPrimary"
+                            android:textSize="14sp" />
 
                         <TextView
                             android:id="@+id/tvAccessibilityStatus"
@@ -232,31 +192,40 @@
                             android:layout_height="wrap_content"
                             android:background="@drawable/bg_status_badge_red"
                             android:paddingStart="10dp"
-                            android:paddingTop="3dp"
+                            android:paddingTop="4dp"
                             android:paddingEnd="10dp"
-                            android:paddingBottom="3dp"
+                            android:paddingBottom="4dp"
                             android:tag="accessibility_status"
-                            android:text="Belum Aktif"
-                            android:textColor="#991B1B"
+                            android:text="@string/status_accessibility_inactive"
+                            android:textColor="@color/oneui_chip_red_text"
                             android:textSize="12sp"
                             android:textStyle="bold" />
                     </LinearLayout>
 
-                    <!-- Status Baris: Backend Aktif -->
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="1dp"
+                        android:layout_marginStart="16dp"
+                        android:background="?attr/oneUiDividerColor" />
+
+                    <!-- Baris: Backend -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
                         android:gravity="center_vertical"
-                        android:orientation="horizontal">
+                        android:minHeight="36dp"
+                        android:orientation="horizontal"
+                        android:paddingTop="8dp"
+                        android:paddingBottom="8dp">
 
                         <TextView
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
+                            android:layout_marginEnd="8dp"
                             android:layout_weight="1"
-                            android:text="Backend:"
-                            android:textColor="#475569"
-                            android:textSize="13sp" />
+                            android:text="@string/label_backend"
+                            android:textColor="?attr/oneUiTextPrimary"
+                            android:textSize="14sp" />
 
                         <TextView
                             android:id="@+id/tvActiveBackend"
@@ -264,31 +233,39 @@
                             android:layout_height="wrap_content"
                             android:background="@drawable/bg_status_badge_red"
                             android:paddingStart="10dp"
-                            android:paddingTop="3dp"
+                            android:paddingTop="4dp"
                             android:paddingEnd="10dp"
-                            android:paddingBottom="3dp"
+                            android:paddingBottom="4dp"
                             android:tag="active_backend_status"
-                            android:text="Tidak ada"
-                            android:textColor="#991B1B"
+                            android:text="@string/status_none"
+                            android:textColor="@color/oneui_chip_red_text"
                             android:textSize="12sp"
                             android:textStyle="bold" />
                     </LinearLayout>
 
-                    <!-- Status Baris: Jenis Jendela -->
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="1dp"
+                        android:layout_marginStart="16dp"
+                        android:background="?attr/oneUiDividerColor" />
+
+                    <!-- Baris: Jenis jendela -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
                         android:gravity="center_vertical"
-                        android:orientation="horizontal">
+                        android:minHeight="36dp"
+                        android:orientation="horizontal"
+                        android:paddingTop="8dp"
+                        android:paddingBottom="8dp">
 
                         <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginEnd="8dp"
-                            android:text="Jenis jendela:"
-                            android:textColor="#475569"
-                            android:textSize="13sp" />
+                            android:text="@string/label_window_type"
+                            android:textColor="?attr/oneUiTextPrimary"
+                            android:textSize="14sp" />
 
                         <FrameLayout
                             android:layout_width="0dp"
@@ -301,593 +278,374 @@
                                 android:layout_height="wrap_content"
                                 android:layout_gravity="end"
                                 android:background="@drawable/bg_status_badge_red"
+                                android:ellipsize="end"
                                 android:gravity="end"
+                                android:maxLines="2"
                                 android:paddingStart="10dp"
-                                android:paddingTop="3dp"
+                                android:paddingTop="4dp"
                                 android:paddingEnd="10dp"
-                                android:paddingBottom="3dp"
+                                android:paddingBottom="4dp"
                                 android:tag="window_type_status"
-                                android:text="Tidak aktif"
-                                android:textColor="#991B1B"
+                                android:text="@string/status_inactive_lower"
+                                android:textColor="@color/oneui_chip_red_text"
                                 android:textSize="12sp"
                                 android:textStyle="bold" />
                         </FrameLayout>
                     </LinearLayout>
 
-                    <!-- Switch Paksa Pakai Aksesibilitas (Tes) -->
-                    <com.google.android.material.materialswitch.MaterialSwitch
-                        android:id="@+id/switchForceAccessibility"
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="1dp"
+                        android:layout_marginStart="16dp"
+                        android:background="?attr/oneUiDividerColor" />
+
+                    <!-- Baris: Status Pointer Service -->
+                    <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:minHeight="48dp"
-                        android:tag="force_accessibility_switch"
-                        android:text="Paksa pakai aksesibilitas (tes)"
-                        android:textColor="#334155"
-                        android:textSize="13sp" />
+                        android:gravity="center_vertical"
+                        android:minHeight="36dp"
+                        android:orientation="horizontal"
+                        android:paddingTop="8dp"
+                        android:paddingBottom="10dp">
 
-                    <!-- Switch Mode Mouse (Shizuku) -->
-                    <com.google.android.material.materialswitch.MaterialSwitch
-                        android:id="@+id/switchMouseMode"
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="8dp"
+                            android:layout_weight="1"
+                            android:text="@string/label_pointer_service"
+                            android:textColor="?attr/oneUiTextPrimary"
+                            android:textSize="14sp" />
+
+                        <TextView
+                            android:id="@+id/tvPointerServiceStatus"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:background="@drawable/bg_status_badge_red"
+                            android:paddingStart="10dp"
+                            android:paddingTop="4dp"
+                            android:paddingEnd="10dp"
+                            android:paddingBottom="4dp"
+                            android:tag="pointer_service_status"
+                            android:text="@string/status_not_active"
+                            android:textColor="@color/oneui_chip_red_text"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="1dp"
+                        android:layout_marginStart="16dp"
+                        android:background="?attr/oneUiDividerColor" />
+
+                    <!-- Baris Aksi: Minta Izin Shizuku & Segarkan -->
+                    <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:minHeight="48dp"
-                        android:tag="mouse_mode_switch"
-                        android:text="Mode mouse"
-                        android:textColor="#334155"
-                        android:textSize="13sp" />
+                        android:orientation="horizontal"
+                        android:paddingTop="12dp">
 
-                    <!-- Switch Hover Real-time (Mode Mouse) -->
+                        <Button
+                            android:id="@+id/btnRequestPermission"
+                            style="@style/Widget.PointerTest.SecondaryActionButton"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:tag="request_permission_button"
+                            android:text="@string/action_request_shizuku_permission" />
+
+                        <Button
+                            android:id="@+id/btnRefreshStatus"
+                            style="@style/Widget.PointerTest.SecondaryActionButton"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="8dp"
+                            android:tag="refresh_status_button"
+                            android:text="@string/action_refresh" />
+                    </LinearLayout>
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+
+            <!-- Label Kelompok: Mode -->
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp"
+                android:paddingBottom="6dp"
+                android:text="@string/section_mode"
+                android:textColor="?attr/oneUiTextSecondary"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <!-- Kartu Mode -->
+            <com.google.android.material.card.MaterialCardView
+                style="@style/Widget.PointerTest.OneUiCard"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="12dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:padding="16dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal">
+
+                        <com.google.android.material.card.MaterialCardView
+                            android:id="@+id/cardModeMouse"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:minHeight="68dp"
+                            android:tag="mode_mouse_button"
+                            app:cardBackgroundColor="?attr/oneUiModeUnselectedColor"
+                            app:cardCornerRadius="20dp"
+                            app:cardElevation="0dp"
+                            app:strokeWidth="0dp">
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_gravity="center"
+                                android:gravity="center"
+                                android:minHeight="68dp"
+                                android:orientation="vertical"
+                                android:padding="12dp">
+
+                                <TextView
+                                    android:id="@+id/tvModeMouse"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="@string/mode_mouse"
+                                    android:textColor="?attr/oneUiTextPrimary"
+                                    android:textSize="16sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+                        </com.google.android.material.card.MaterialCardView>
+
+                        <Space
+                            android:layout_width="10dp"
+                            android:layout_height="1dp" />
+
+                        <com.google.android.material.card.MaterialCardView
+                            android:id="@+id/cardModeNormal"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:minHeight="68dp"
+                            android:tag="mode_normal_button"
+                            app:cardBackgroundColor="@color/oneui_primary"
+                            app:cardCornerRadius="20dp"
+                            app:cardElevation="0dp"
+                            app:strokeWidth="0dp">
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_gravity="center"
+                                android:gravity="center"
+                                android:minHeight="68dp"
+                                android:orientation="vertical"
+                                android:padding="12dp">
+
+                                <TextView
+                                    android:id="@+id/tvModeNormal"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="@string/mode_normal"
+                                    android:textColor="@color/oneui_on_primary"
+                                    android:textSize="16sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+                        </com.google.android.material.card.MaterialCardView>
+                    </LinearLayout>
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:text="@string/mode_mouse_helper"
+                        android:textColor="?attr/oneUiTextSecondary"
+                        android:textSize="12sp" />
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+
+            <!-- Tombol Utama Pil: Mulai / Hentikan Pointer -->
+            <Button
+                android:id="@+id/btnTogglePointer"
+                style="@style/Widget.PointerTest.PillButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="16dp"
+                android:tag="toggle_pointer_button"
+                android:text="@string/action_start_pointer" />
+
+            <!-- Label Kelompok: Opsi (sementara) -->
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp"
+                android:paddingBottom="6dp"
+                android:text="@string/section_options"
+                android:textColor="?attr/oneUiTextSecondary"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <!-- Kartu Opsi (sementara) -->
+            <com.google.android.material.card.MaterialCardView
+                style="@style/Widget.PointerTest.OneUiCard"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="12dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:padding="16dp">
+
                     <com.google.android.material.materialswitch.MaterialSwitch
                         android:id="@+id/switchHoverRealtime"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
                         android:minHeight="48dp"
                         android:tag="hover_realtime_switch"
-                        android:text="Hover real-time (mode mouse)"
-                        android:textColor="#334155"
-                        android:textSize="13sp" />
+                        android:text="@string/option_hover_realtime"
+                        android:textColor="?attr/oneUiTextPrimary"
+                        android:textSize="14sp" />
 
                     <TextView
                         android:id="@+id/tvHoverRealtimeHelper"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginStart="4dp"
-                        android:layout_marginBottom="4dp"
-                        android:text="Kursor aplikasi di bawah ikut bergerak saat jari digeser. Matikan jika sentuhan terasa terputus."
-                        android:textColor="#64748B"
-                        android:textSize="11sp" />
+                        android:paddingBottom="10dp"
+                        android:text="@string/option_hover_realtime_helper"
+                        android:textColor="?attr/oneUiTextSecondary"
+                        android:textSize="12sp" />
 
-                    <!-- Tombol Mulai & Hentikan Pointer -->
-                    <LinearLayout
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="1dp"
+                        android:layout_marginStart="16dp"
+                        android:background="?attr/oneUiDividerColor" />
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/switchForceAccessibility"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
-                        android:orientation="horizontal">
+                        android:minHeight="48dp"
+                        android:paddingTop="4dp"
+                        android:paddingBottom="4dp"
+                        android:tag="force_accessibility_switch"
+                        android:text="@string/option_force_accessibility"
+                        android:textColor="?attr/oneUiTextPrimary"
+                        android:textSize="14sp" />
 
-                        <Button
-                            android:id="@+id/btnStartPointer"
-                            style="@style/Widget.Material3.Button"
-                            android:layout_width="0dp"
-                            android:layout_height="44dp"
-                            android:layout_weight="1"
-                            android:tag="start_pointer_button"
-                            android:text="Mulai Pointer"
-                            android:textSize="13sp" />
-
-                        <Button
-                            android:id="@+id/btnStopPointer"
-                            style="@style/Widget.Material3.Button.OutlinedButton"
-                            android:layout_width="0dp"
-                            android:layout_height="44dp"
-                            android:layout_marginStart="8dp"
-                            android:layout_weight="1"
-                            android:tag="stop_pointer_button"
-                            android:text="Hentikan Pointer"
-                            android:textSize="13sp" />
-                    </LinearLayout>
-
-                    <!-- Tombol Pengaturan Aksesibilitas -->
-                    <Button
-                        android:id="@+id/btnOpenAccessibility"
-                        style="@style/Widget.Material3.Button.TonalButton"
+                    <View
                         android:layout_width="match_parent"
-                        android:layout_height="44dp"
-                        android:layout_marginTop="8dp"
-                        android:tag="open_accessibility_button"
-                        android:text="Buka Pengaturan Aksesibilitas"
-                        android:textSize="13sp" />
-                </LinearLayout>
-            </com.google.android.material.card.MaterialCardView>
-
-            <!-- Device & Display Info Card -->
-            <com.google.android.material.card.MaterialCardView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginBottom="12dp"
-                app:cardCornerRadius="12dp"
-                app:cardElevation="2dp"
-                app:strokeColor="#E2E8F0"
-                app:strokeWidth="1dp">
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="vertical"
-                    android:padding="14dp">
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="Informasi Perangkat &amp; Layar"
-                        android:textColor="#0F172A"
-                        android:textSize="15sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:id="@+id/tvDeviceInfo"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:lineSpacingExtra="3dp"
-                        android:tag="device_info_text"
-                        android:textColor="#334155"
-                        android:textSize="12sp"
-                        tools:text="Layar: 1080x2400 px (411x914 dp) | Density: 420 dpi | Rotasi: 0° | Android 14 (API 34)" />
-                </LinearLayout>
-            </com.google.android.material.card.MaterialCardView>
-
-            <!-- Coordinate Inputs (X, Y) -->
-            <com.google.android.material.card.MaterialCardView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginBottom="12dp"
-                app:cardCornerRadius="12dp"
-                app:cardElevation="2dp"
-                app:strokeColor="#E2E8F0"
-                app:strokeWidth="1dp">
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="vertical"
-                    android:padding="14dp">
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="Koordinat Target Suntik (X, Y)"
-                        android:textColor="#0F172A"
-                        android:textSize="15sp"
-                        android:textStyle="bold" />
+                        android:layout_height="1dp"
+                        android:layout_marginStart="16dp"
+                        android:background="?attr/oneUiDividerColor" />
 
                     <LinearLayout
+                        android:id="@+id/rowOpenAccessibility"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
+                        android:background="?attr/selectableItemBackground"
+                        android:clickable="true"
+                        android:focusable="true"
                         android:gravity="center_vertical"
-                        android:orientation="horizontal">
+                        android:minHeight="48dp"
+                        android:orientation="horizontal"
+                        android:paddingTop="8dp"
+                        android:paddingBottom="4dp"
+                        android:tag="open_accessibility_button">
 
-                        <com.google.android.material.textfield.TextInputLayout
-                            style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                        <TextView
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
+                            android:layout_marginEnd="8dp"
                             android:layout_weight="1"
-                            android:hint="Koordinat X (px)">
+                            android:text="@string/option_open_accessibility"
+                            android:textColor="?attr/oneUiTextPrimary"
+                            android:textSize="14sp" />
 
-                            <com.google.android.material.textfield.TextInputEditText
-                                android:id="@+id/etCoordX"
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:inputType="numberSigned"
-                                android:tag="coord_x_input"
-                                android:text="540" />
-                        </com.google.android.material.textfield.TextInputLayout>
-
-                        <com.google.android.material.textfield.TextInputLayout
-                            style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_marginStart="8dp"
-                            android:layout_weight="1"
-                            android:hint="Koordinat Y (px)">
-
-                            <com.google.android.material.textfield.TextInputEditText
-                                android:id="@+id/etCoordY"
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:inputType="numberSigned"
-                                android:tag="coord_y_input"
-                                android:text="1200" />
-                        </com.google.android.material.textfield.TextInputLayout>
-
-                        <Button
-                            android:id="@+id/btnResetCenter"
-                            style="@style/Widget.Material3.Button.TonalButton"
-                            android:layout_width="wrap_content"
-                            android:layout_height="52dp"
-                            android:layout_marginStart="8dp"
-                            android:tag="reset_center_button"
-                            android:text="Tengah"
-                            android:textSize="12sp" />
+                        <ImageView
+                            android:layout_width="20dp"
+                            android:layout_height="20dp"
+                            android:contentDescription="@null"
+                            android:src="@drawable/ic_chevron_right"
+                            app:tint="?attr/oneUiTextSecondary" />
                     </LinearLayout>
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 
-            <!-- Active Countdown Banner -->
+            <!-- Baris Sementara: Alat pengembang -->
             <com.google.android.material.card.MaterialCardView
-                android:id="@+id/cardCountdown"
+                style="@style/Widget.PointerTest.OneUiCard"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginBottom="12dp"
-                android:visibility="gone"
-                app:cardBackgroundColor="#FEF3C7"
-                app:cardCornerRadius="12dp"
-                app:cardElevation="3dp"
-                app:strokeColor="#FCD34D"
-                app:strokeWidth="1dp"
-                tools:visibility="visible">
+                android:layout_marginBottom="8dp">
 
                 <LinearLayout
+                    android:id="@+id/rowDeveloperTools"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+                    android:background="?attr/selectableItemBackground"
+                    android:clickable="true"
+                    android:focusable="true"
                     android:gravity="center_vertical"
+                    android:minHeight="56dp"
                     android:orientation="horizontal"
-                    android:padding="12dp">
+                    android:padding="16dp"
+                    android:tag="developer_tools_button">
 
-                    <ProgressBar
-                        android:layout_width="24dp"
-                        android:layout_height="24dp"
-                        android:indeterminate="true" />
-
-                    <TextView
-                        android:id="@+id/tvCountdown"
+                    <LinearLayout
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
-                        android:layout_marginStart="10dp"
+                        android:layout_marginEnd="8dp"
                         android:layout_weight="1"
-                        android:tag="countdown_banner_text"
-                        android:text="Menyuntik dalam 5 detik... Pindah ke aplikasi catatan!"
-                        android:textColor="#92400E"
-                        android:textSize="13sp"
-                        android:textStyle="bold" />
+                        android:orientation="vertical">
 
-                    <Button
-                        android:id="@+id/btnCancelCountdown"
-                        style="@style/Widget.Material3.Button.TextButton"
-                        android:layout_width="wrap_content"
-                        android:layout_height="36dp"
-                        android:tag="cancel_countdown_button"
-                        android:text="Batal"
-                        android:textColor="#B45309"
-                        android:textSize="12sp" />
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/option_developer_tools"
+                            android:textColor="?attr/oneUiTextPrimary"
+                            android:textSize="15sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:text="@string/option_developer_tools_subtitle"
+                            android:textColor="?attr/oneUiTextSecondary"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+
+                    <ImageView
+                        android:layout_width="20dp"
+                        android:layout_height="20dp"
+                        android:contentDescription="@null"
+                        android:src="@drawable/ic_chevron_right"
+                        app:tint="?attr/oneUiTextSecondary" />
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
-
-            <!-- BAGIAN 3: Tombol-tombol Tes -->
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginBottom="6dp"
-                android:text="Tombol Tes Event (Hitung Mundur 5 Detik)"
-                android:textColor="#0F172A"
-                android:textSize="15sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginBottom="10dp"
-                android:text="Setiap tombol akan menunggu 5 detik agar Anda sempat berpindah ke aplikasi lain untuk menguji kemunculan kursor sistem."
-                android:textColor="#64748B"
-                android:textSize="12sp" />
-
-            <!-- Row 1: Hover Mouse & Klik Kiri -->
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginBottom="8dp"
-                android:orientation="horizontal">
-
-                <Button
-                    android:id="@+id/btnTestHover"
-                    style="@style/Widget.Material3.Button"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:tag="test_hover_button"
-                    android:text="1. Hover Mouse (400px)"
-                    android:textSize="12sp" />
-
-                <Button
-                    android:id="@+id/btnTestLeftClick"
-                    style="@style/Widget.Material3.Button"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="8dp"
-                    android:layout_weight="1"
-                    android:tag="test_left_click_button"
-                    android:text="2. Klik Kiri Mouse"
-                    android:textSize="12sp" />
-            </LinearLayout>
-
-            <!-- Row 2: Klik Kanan & Scroll Atas -->
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginBottom="8dp"
-                android:orientation="horizontal">
-
-                <Button
-                    android:id="@+id/btnTestRightClick"
-                    style="@style/Widget.Material3.Button"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:tag="test_right_click_button"
-                    android:text="3. Klik Kanan Mouse"
-                    android:textSize="12sp" />
-
-                <Button
-                    android:id="@+id/btnTestScrollUp"
-                    style="@style/Widget.Material3.Button.TonalButton"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="8dp"
-                    android:layout_weight="1"
-                    android:tag="test_scroll_up_button"
-                    android:text="4a. Scroll Atas (+)"
-                    android:textSize="12sp" />
-            </LinearLayout>
-
-            <!-- Row 3: Scroll Bawah & Tap Jari -->
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginBottom="8dp"
-                android:orientation="horizontal">
-
-                <Button
-                    android:id="@+id/btnTestScrollDown"
-                    style="@style/Widget.Material3.Button.TonalButton"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:tag="test_scroll_down_button"
-                    android:text="4b. Scroll Bawah (-)"
-                    android:textSize="12sp" />
-
-                <Button
-                    android:id="@+id/btnTestTouchTap"
-                    style="@style/Widget.Material3.Button.OutlinedButton"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="8dp"
-                    android:layout_weight="1"
-                    android:tag="test_touch_tap_button"
-                    android:text="5. Tap Jari (Touch)"
-                    android:textSize="12sp" />
-            </LinearLayout>
-
-            <!-- Row 4: Long Press Jari & Overlay Tes -->
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginBottom="14dp"
-                android:orientation="horizontal">
-
-                <Button
-                    android:id="@+id/btnTestTouchLongPress"
-                    style="@style/Widget.Material3.Button.OutlinedButton"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:tag="test_touch_long_press_button"
-                    android:text="6. Long Press Jari (600ms)"
-                    android:textSize="12sp" />
-
-                <Button
-                    android:id="@+id/btnTestOverlay"
-                    style="@style/Widget.Material3.Button.TonalButton"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="8dp"
-                    android:layout_weight="1"
-                    android:tag="test_overlay_button"
-                    android:text="7. Buka Overlay Tes"
-                    android:textSize="12sp" />
-            </LinearLayout>
-
-            <!-- Bagian Investigasi: Klik Kiri Varian A sampai E -->
-            <com.google.android.material.card.MaterialCardView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginBottom="14dp"
-                app:cardCornerRadius="12dp"
-                app:cardElevation="2dp"
-                app:strokeColor="#CBD5E1"
-                app:strokeWidth="1dp">
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="vertical"
-                    android:padding="14dp">
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="Investigasi Klik Kiri (Varian A - E)"
-                        android:textColor="#0F172A"
-                        android:textSize="15sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:layout_marginBottom="10dp"
-                        android:text="Menguji penyebab penolakan ACTION_DOWN SOURCE_MOUSE. Tiap tombol menunggu 5 detik, menyuntik DOWN lalu UP (jeda 60 ms), dan mencatat hasil tiap event ke log."
-                        android:textColor="#64748B"
-                        android:textSize="12sp" />
-
-                    <!-- Varian A: Tanpa memanggil setActionButton sama sekali -->
-                    <Button
-                        android:id="@+id/btnVariantA"
-                        style="@style/Widget.Material3.Button"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginBottom="4dp"
-                        android:tag="btn_variant_a"
-                        android:text="Klik kiri varian A"
-                        android:textSize="13sp" />
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="4dp"
-                        android:layout_marginBottom="10dp"
-                        android:text="A: Tanpa memanggil setActionButton sama sekali."
-                        android:textColor="#475569"
-                        android:textSize="11sp" />
-
-                    <!-- Varian B: Kirim HOVER_MOVE, HOVER_EXIT, tunggu 50ms, DOWN -->
-                    <Button
-                        android:id="@+id/btnVariantB"
-                        style="@style/Widget.Material3.Button"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginBottom="4dp"
-                        android:tag="btn_variant_b"
-                        android:text="Klik kiri varian B"
-                        android:textSize="13sp" />
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="4dp"
-                        android:layout_marginBottom="10dp"
-                        android:text="B: HOVER_MOVE -> HOVER_EXIT -> Jeda 50ms -> DOWN."
-                        android:textColor="#475569"
-                        android:textSize="11sp" />
-
-                    <!-- Varian C: deviceId = -1 (virtual) -->
-                    <Button
-                        android:id="@+id/btnVariantC"
-                        style="@style/Widget.Material3.Button"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginBottom="4dp"
-                        android:tag="btn_variant_c"
-                        android:text="Klik kiri varian C"
-                        android:textSize="13sp" />
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="4dp"
-                        android:layout_marginBottom="10dp"
-                        android:text="C: Seperti klik kiri lama, tapi deviceId = -1 (virtual)."
-                        android:textColor="#475569"
-                        android:textSize="11sp" />
-
-                    <!-- Varian D: setDisplayId(0) lewat reflection -->
-                    <Button
-                        android:id="@+id/btnVariantD"
-                        style="@style/Widget.Material3.Button"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginBottom="4dp"
-                        android:tag="btn_variant_d"
-                        android:text="Klik kiri varian D"
-                        android:textSize="13sp" />
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="4dp"
-                        android:layout_marginBottom="10dp"
-                        android:text="D: Panggil MotionEvent.setDisplayId(0) lewat reflection."
-                        android:textColor="#475569"
-                        android:textSize="11sp" />
-
-                    <!-- Varian E: input mouse tap X Y lewat Shizuku shell -->
-                    <Button
-                        android:id="@+id/btnVariantE"
-                        style="@style/Widget.Material3.Button"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginBottom="4dp"
-                        android:tag="btn_variant_e"
-                        android:text="Klik kiri varian E"
-                        android:textSize="13sp" />
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="4dp"
-                        android:text="E: Perintah shell 'input mouse tap X Y' via Shizuku."
-                        android:textColor="#475569"
-                        android:textSize="11sp" />
-
-                </LinearLayout>
-            </com.google.android.material.card.MaterialCardView>
-
-            <!-- Area Log Konsol -->
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-
-                <TextView
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:text="Log Aktivitas &amp; Respon Shizuku"
-                    android:textColor="#0F172A"
-                    android:textSize="15sp"
-                    android:textStyle="bold" />
-
-                <Button
-                    android:id="@+id/btnCopyLog"
-                    style="@style/Widget.Material3.Button.TextButton"
-                    android:layout_width="wrap_content"
-                    android:layout_height="36dp"
-                    android:tag="copy_log_button"
-                    android:text="Salin Log"
-                    android:textSize="12sp" />
-
-                <Button
-                    android:id="@+id/btnClearLog"
-                    style="@style/Widget.Material3.Button.TextButton"
-                    android:layout_width="wrap_content"
-                    android:layout_height="36dp"
-                    android:tag="clear_log_button"
-                    android:text="Hapus"
-                    android:textColor="#EF4444"
-                    android:textSize="12sp" />
-            </LinearLayout>
-
-            <ScrollView
-                android:id="@+id/scrollLog"
-                android:layout_width="match_parent"
-                android:layout_height="220dp"
-                android:layout_marginTop="6dp"
-                android:background="@drawable/bg_console"
-                android:fillViewport="true"
-                android:padding="10dp">
-
-                <TextView
-                    android:id="@+id/tvLogContent"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:fontFamily="monospace"
-                    android:tag="log_console_output"
-                    android:textIsSelectable="true"
-                    android:textColor="#38BDF8"
-                    android:textSize="11sp"
-                    app:emojiCompatEnabled="false"
-                    tools:text="[02:00:00.123] [App] Pointer Test Siap" />
-            </ScrollView>
 
         </LinearLayout>
-    </ScrollView>
-</LinearLayout>
+    </androidx.core.widget.NestedScrollView>
+
+</androidx.coordinatorlayout.widget.CoordinatorLayout>
