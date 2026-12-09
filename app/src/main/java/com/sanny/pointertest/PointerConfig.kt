@@ -75,6 +75,15 @@ object PointerConfig {
     /** Tinggi minimum jendela IME agar keyboard dianggap tampil (px) */
     const val keyboardMinHeightPx: Int = 100
 
+    /** Toleransi jarak bawah keyboard ke bawah layar agar dianggap menempel (px) */
+    const val keyboardDockedBottomTolerancePx: Int = 40
+
+    /** Padding tambahan di keempat sisi lubang keyboard melayang (px) */
+    const val keyboardHolePaddingPx: Int = 8
+
+    /** Jeda minimal antar pembaruan lubang keyboard saat bergerak/berubah ukuran (ms) */
+    const val keyboardHoleMinUpdateMs: Long = 50L
+
     /**
      * Menghitung faktor pengali pergerakan (gain) berdasarkan kecepatan sentuhan jari (px/ms).
      * Jika speed <= v0, gain = baseSensitivity (1.0).

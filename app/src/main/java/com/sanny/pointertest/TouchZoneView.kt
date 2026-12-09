@@ -86,7 +86,13 @@ class TouchZoneView(
     private var moveHistoricalMax: Int = 0
 
     private val holeRect = Rect()
+    private val keyboardHoleRect = Rect()
+    private val pendingKeyboardHoleRect = Rect()
+    private val clampedKeyboardHoleRect = Rect()
     private val screenLocationTemp = IntArray(2)
+
+    private var lastKeyboardHoleUpdateTimeMs: Long = 0L
+    private var pendingKeyboardHoleTrailingUpdate: Boolean = false
 
     private var computeInsetsProxy: Any? = null
     private var removeListenerMethod: Method? = null
@@ -95,6 +101,10 @@ class TouchZoneView(
 
     private val trailingLayoutRunnable = Runnable {
         performHoleLayoutRequest(callerName = "trailingLayoutRunnable")
+    }
+
+    private val trailingKeyboardHoleRunnable = Runnable {
+        applyKeyboardHoleLayoutRequest(SystemClock.uptimeMillis())
     }
 
     init {
@@ -227,6 +237,42 @@ class TouchZoneView(
         }
     }
 
+    fun updateKeyboardHole(newBounds: Rect?) {
+        val target = if (newBounds != null && !newBounds.isEmpty) Rect(newBounds) else Rect()
+        if (target == pendingKeyboardHoleRect && target == keyboardHoleRect && !pendingKeyboardHoleTrailingUpdate) {
+            return
+        }
+        pendingKeyboardHoleRect.set(target)
+        if (!isHoleModeActive) {
+            keyboardHoleRect.set(target)
+            return
+        }
+
+        val now = SystemClock.uptimeMillis()
+        val elapsed = now - lastKeyboardHoleUpdateTimeMs
+        if (lastKeyboardHoleUpdateTimeMs == 0L || elapsed >= PointerConfig.keyboardHoleMinUpdateMs) {
+            mainHandler.removeCallbacks(trailingKeyboardHoleRunnable)
+            pendingKeyboardHoleTrailingUpdate = false
+            applyKeyboardHoleLayoutRequest(now)
+        } else if (!pendingKeyboardHoleTrailingUpdate) {
+            pendingKeyboardHoleTrailingUpdate = true
+            mainHandler.postDelayed(
+                trailingKeyboardHoleRunnable,
+                PointerConfig.keyboardHoleMinUpdateMs - elapsed
+            )
+        }
+    }
+
+    private fun applyKeyboardHoleLayoutRequest(now: Long = SystemClock.uptimeMillis()) {
+        pendingKeyboardHoleTrailingUpdate = false
+        lastKeyboardHoleUpdateTimeMs = now
+        keyboardHoleRect.set(pendingKeyboardHoleRect)
+        if (!isHoleModeActive) return
+        val layoutStartNs = System.nanoTime()
+        requestLayout()
+        recordUpdateViewLayoutDuration(System.nanoTime() - layoutStartNs)
+    }
+
     fun recordUpdateViewLayoutDuration(durationNs: Long) {
         val safeNs = durationNs.coerceAtLeast(0L)
         updateLayoutCallCount++
@@ -304,6 +350,17 @@ class TouchZoneView(
                 holeRect.setEmpty()
             }
 
+            if (!keyboardHoleRect.isEmpty) {
+                val kbLeft = keyboardHoleRect.left.coerceIn(0, zoneWidth)
+                val kbTop = keyboardHoleRect.top.coerceIn(0, zoneHeight)
+                val kbRight = keyboardHoleRect.right.coerceIn(0, zoneWidth)
+                val kbBottom = keyboardHoleRect.bottom.coerceIn(0, zoneHeight)
+                if (kbRight > kbLeft && kbBottom > kbTop) {
+                    clampedKeyboardHoleRect.set(kbLeft, kbTop, kbRight, kbBottom)
+                    region.op(clampedKeyboardHoleRect, Region.Op.DIFFERENCE)
+                }
+            }
+
             setTouchableInsetsMethod?.invoke(insets, TOUCHABLE_INSETS_REGION)
             lastHoleUpdatedTimeMs = SystemClock.uptimeMillis()
 
@@ -373,6 +430,8 @@ class TouchZoneView(
     override fun onDetachedFromWindow() {
         mainHandler.removeCallbacks(trailingLayoutRunnable)
         pendingTrailingUpdate = false
+        mainHandler.removeCallbacks(trailingKeyboardHoleRunnable)
+        pendingKeyboardHoleTrailingUpdate = false
         onMouseTouchRestoreRequest?.invoke()
         isTrackingGesture = false
         gestureEventCount = 0

@@ -11,6 +11,7 @@ import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -128,9 +129,25 @@ class PointerService : Service() {
     private var zoneDisabledByNoHole: Boolean = false
     private var zoneDisabledByMouseTouch: Boolean = false
     private var isTouchActiveInZone: Boolean = false
-    private var appliedZoneKeyboardVisible: Boolean = false
+    private var appliedZoneKeyboardKind: KeyboardDisplayKind = KeyboardDisplayKind.NONE
     private var appliedZoneKeyboardHeightPx: Int = 0
+    private val appliedZoneKeyboardHoleBounds: Rect = Rect()
     private var pendingZoneKeyboardResize: Boolean = false
+
+    private enum class KeyboardDisplayKind {
+        NONE,
+        DOCKED,
+        FLOATING
+    }
+
+    private data class KeyboardZonePlan(
+        val kind: KeyboardDisplayKind,
+        val rawKbHeightPx: Int,
+        val zoneWidth: Int,
+        val zoneHeight: Int,
+        val loggedBounds: Rect,
+        val floatingHoleBounds: Rect?
+    )
 
     private class GesturePerfSession {
         @Volatile
@@ -1223,13 +1240,12 @@ class PointerService : Service() {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
-        val effectiveKbHeight = effectiveKeyboardHeightPx(KeyboardDetector.keyboardHeight.value)
-        val initialHeight = (screenHeight - effectiveKbHeight).coerceAtLeast(1)
+        val kbPlan = computeKeyboardZonePlan()
 
         // FLAG_NOT_FOCUSABLE, transparan, menangkap semua sentuhan
         val lp = WindowManager.LayoutParams(
-            screenWidth,
-            initialHeight,
+            kbPlan.zoneWidth,
+            kbPlan.zoneHeight,
             layoutFlag,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
@@ -1249,17 +1265,27 @@ class PointerService : Service() {
         zoneDisabledByNoHole = false
         zoneDisabledByMouseTouch = false
         isTouchActiveInZone = false
-        appliedZoneKeyboardVisible = effectiveKbHeight > 0
-        appliedZoneKeyboardHeightPx = effectiveKbHeight
+        appliedZoneKeyboardKind = kbPlan.kind
+        appliedZoneKeyboardHeightPx = if (kbPlan.kind == KeyboardDisplayKind.DOCKED) kbPlan.rawKbHeightPx else 0
+        appliedZoneKeyboardHoleBounds.set(kbPlan.loggedBounds)
         pendingZoneKeyboardResize = false
 
         try {
             val wm = targetWm ?: throw IllegalStateException("WindowManager tidak tersedia")
             wm.addView(view, lp)
             touchZoneWindowManager = wm
-            Logger.log("Pointer", "Jendela zona sentuh berhasil dipasang (Tinggi: ${initialHeight}px).")
+            Logger.log("Pointer", "Jendela zona sentuh berhasil dipasang (Tinggi: ${kbPlan.zoneHeight}px).")
             view.updatePointerHole(engine.pointerX, engine.pointerY)
+            view.updateKeyboardHole(kbPlan.floatingHoleBounds)
             view.setupHoleMode()
+            if (kbPlan.kind != KeyboardDisplayKind.NONE) {
+                val b = kbPlan.loggedBounds
+                val kindStr = if (kbPlan.kind == KeyboardDisplayKind.DOCKED) "menempel" else "melayang"
+                Logger.log(
+                    "TouchZone",
+                    "Lubang keyboard AKTIF | batas=${b.left},${b.top},${b.right},${b.bottom} | jenis=$kindStr"
+                )
+            }
         } catch (t: Throwable) {
             touchZoneView = null
             touchZoneLayoutParams = null
@@ -1275,8 +1301,9 @@ class PointerService : Service() {
         zoneDisabledByMouseTouch = false
         isTouchActiveInZone = false
         pendingZoneKeyboardResize = false
-        appliedZoneKeyboardVisible = false
+        appliedZoneKeyboardKind = KeyboardDisplayKind.NONE
         appliedZoneKeyboardHeightPx = 0
+        appliedZoneKeyboardHoleBounds.setEmpty()
         val wm = touchZoneWindowManager ?: windowManager
         touchZoneView?.let { view ->
             view.onMouseTouchRestoreRequest = null
@@ -2357,8 +2384,54 @@ class PointerService : Service() {
     // Keyboard Height Observation
     // ==========================================
 
-    private fun effectiveKeyboardHeightPx(rawKbHeight: Int): Int {
-        return if (rawKbHeight >= PointerConfig.keyboardMinHeightPx) rawKbHeight else 0
+    private fun computeKeyboardZonePlan(): KeyboardZonePlan {
+        val snapshot = KeyboardDetector.getSnapshot()
+        val kbBounds = snapshot.bounds
+        val kbHeight = kbBounds.height()
+        val isActive = snapshot.visible &&
+            !kbBounds.isEmpty &&
+            kbHeight >= PointerConfig.keyboardMinHeightPx
+
+        if (!isActive) {
+            return KeyboardZonePlan(
+                kind = KeyboardDisplayKind.NONE,
+                rawKbHeightPx = 0,
+                zoneWidth = screenWidth,
+                zoneHeight = screenHeight,
+                loggedBounds = Rect(),
+                floatingHoleBounds = null
+            )
+        }
+
+        val isDocked = kbBounds.bottom >= (screenHeight - PointerConfig.keyboardDockedBottomTolerancePx) &&
+            kbBounds.width() >= (screenWidth * 0.9f)
+
+        return if (isDocked) {
+            KeyboardZonePlan(
+                kind = KeyboardDisplayKind.DOCKED,
+                rawKbHeightPx = kbHeight,
+                zoneWidth = screenWidth,
+                zoneHeight = (screenHeight - kbHeight).coerceAtLeast(1),
+                loggedBounds = Rect(kbBounds),
+                floatingHoleBounds = null
+            )
+        } else {
+            val pad = PointerConfig.keyboardHolePaddingPx
+            val paddedHole = Rect(
+                (kbBounds.left - pad).coerceIn(0, screenWidth),
+                (kbBounds.top - pad).coerceIn(0, screenHeight),
+                (kbBounds.right + pad).coerceIn(0, screenWidth),
+                (kbBounds.bottom + pad).coerceIn(0, screenHeight)
+            )
+            KeyboardZonePlan(
+                kind = KeyboardDisplayKind.FLOATING,
+                rawKbHeightPx = kbHeight,
+                zoneWidth = screenWidth,
+                zoneHeight = screenHeight,
+                loggedBounds = paddedHole,
+                floatingHoleBounds = paddedHole
+            )
+        }
     }
 
     private fun rotationDegreesString(): String = when (lastRotation) {
@@ -2376,15 +2449,14 @@ class PointerService : Service() {
         val view = touchZoneView ?: return
         val lp = touchZoneLayoutParams ?: return
 
-        val effectiveKbHeight = effectiveKeyboardHeightPx(KeyboardDetector.keyboardHeight.value)
-        val kbVisible = effectiveKbHeight > 0
-        val targetHeight = (screenHeight - effectiveKbHeight).coerceAtLeast(1)
+        val plan = computeKeyboardZonePlan()
+        val kindChanged = plan.kind != appliedZoneKeyboardKind
+        val boundsChanged = plan.loggedBounds != appliedZoneKeyboardHoleBounds
+        val dockedHeightChanged = (plan.kind == KeyboardDisplayKind.DOCKED) &&
+            (plan.rawKbHeightPx != appliedZoneKeyboardHeightPx)
+        val dimensionsChanged = (lp.width != plan.zoneWidth) || (lp.height != plan.zoneHeight)
 
-        val stateOrHeightChanged = (kbVisible != appliedZoneKeyboardVisible) ||
-            (effectiveKbHeight != appliedZoneKeyboardHeightPx)
-        val dimensionsChanged = (lp.width != screenWidth) || (lp.height != targetHeight)
-
-        if (!stateOrHeightChanged && !dimensionsChanged) {
+        if (!kindChanged && !boundsChanged && !dockedHeightChanged && !dimensionsChanged) {
             pendingZoneKeyboardResize = false
             return
         }
@@ -2398,28 +2470,58 @@ class PointerService : Service() {
         }
 
         pendingZoneKeyboardResize = false
-        lp.width = screenWidth
-        lp.height = targetHeight
         try {
-            (touchZoneWindowManager ?: windowManager)?.let { wm ->
-                timedUpdateViewLayout(
-                    wm,
-                    view,
-                    lp,
-                    "zona",
-                    if (fromRotationOrDisplay) {
-                        "updateWindowLayouts(kb=${effectiveKbHeight}px)"
-                    } else {
-                        "observeKeyboardHeight(kb=${effectiveKbHeight}px)"
-                    }
-                )
+            if (dimensionsChanged) {
+                lp.width = plan.zoneWidth
+                lp.height = plan.zoneHeight
+                (touchZoneWindowManager ?: windowManager)?.let { wm ->
+                    timedUpdateViewLayout(
+                        wm,
+                        view,
+                        lp,
+                        "zona",
+                        if (fromRotationOrDisplay) {
+                            "updateWindowLayouts(kb=${plan.rawKbHeightPx}px)"
+                        } else {
+                            "observeKeyboardHeight(kb=${plan.rawKbHeightPx}px)"
+                        }
+                    )
+                }
             }
-            val prevVisible = appliedZoneKeyboardVisible
-            val prevKbHeight = appliedZoneKeyboardHeightPx
-            appliedZoneKeyboardVisible = kbVisible
-            appliedZoneKeyboardHeightPx = effectiveKbHeight
 
-            if (stateOrHeightChanged || kbVisible) {
+            view.updateKeyboardHole(plan.floatingHoleBounds)
+
+            val prevKind = appliedZoneKeyboardKind
+            val prevBounds = Rect(appliedZoneKeyboardHoleBounds)
+            val prevKbHeight = appliedZoneKeyboardHeightPx
+            appliedZoneKeyboardKind = plan.kind
+            appliedZoneKeyboardHeightPx = if (plan.kind == KeyboardDisplayKind.DOCKED) plan.rawKbHeightPx else 0
+            appliedZoneKeyboardHoleBounds.set(plan.loggedBounds)
+
+            when {
+                plan.kind == KeyboardDisplayKind.NONE -> {
+                    if (prevKind != KeyboardDisplayKind.NONE) {
+                        Logger.log("TouchZone", "Lubang keyboard DIHAPUS")
+                    }
+                }
+                prevKind != plan.kind -> {
+                    val b = plan.loggedBounds
+                    val kindStr = if (plan.kind == KeyboardDisplayKind.DOCKED) "menempel" else "melayang"
+                    Logger.log(
+                        "TouchZone",
+                        "Lubang keyboard AKTIF | batas=${b.left},${b.top},${b.right},${b.bottom} | jenis=$kindStr"
+                    )
+                }
+                plan.loggedBounds != prevBounds -> {
+                    val b = plan.loggedBounds
+                    Logger.log(
+                        "TouchZone",
+                        "Lubang keyboard DIPERBARUI | batas=${b.left},${b.top},${b.right},${b.bottom}"
+                    )
+                }
+            }
+
+            if (dimensionsChanged) {
                 val kbBounds = KeyboardDetector.getSnapshot().bounds
                 val zoneLeft = lp.x
                 val zoneTop = lp.y
@@ -2431,18 +2533,20 @@ class PointerService : Service() {
                         "batasKeyboard=${kbBounds.left},${kbBounds.top},${kbBounds.right},${kbBounds.bottom} | " +
                         "alasan=$callerName"
                 )
-            }
 
-            if (kbVisible && (!prevVisible || prevKbHeight != effectiveKbHeight || fromRotationOrDisplay)) {
-                Logger.log(
-                    "TouchZone",
-                    "Zona dipersempit | keyboard=${effectiveKbHeight}px | zona=${screenWidth}x${targetHeight}px | rotasi=${rotationDegreesString()}"
-                )
-            } else if (!kbVisible && prevVisible) {
-                Logger.log("TouchZone", "Zona layar penuh dipulihkan")
+                if (plan.kind == KeyboardDisplayKind.DOCKED &&
+                    (prevKind != KeyboardDisplayKind.DOCKED || prevKbHeight != plan.rawKbHeightPx || fromRotationOrDisplay)
+                ) {
+                    Logger.log(
+                        "TouchZone",
+                        "Zona dipersempit | keyboard=${plan.rawKbHeightPx}px | zona=${plan.zoneWidth}x${plan.zoneHeight}px | rotasi=${rotationDegreesString()}"
+                    )
+                } else if (plan.kind != KeyboardDisplayKind.DOCKED && prevKind == KeyboardDisplayKind.DOCKED) {
+                    Logger.log("TouchZone", "Zona layar penuh dipulihkan")
+                }
             }
         } catch (t: Throwable) {
-            Logger.log("Pointer", "Gagal update tinggi zona sentuh: ${t.message}")
+            Logger.log("Pointer", "Gagal update zona sentuh keyboard: ${t.message}")
         }
     }
 
@@ -2455,7 +2559,7 @@ class PointerService : Service() {
         }
 
         serviceScope.launch {
-            KeyboardDetector.keyboardHeight.collect {
+            KeyboardDetector.keyboardState.collect {
                 syncTouchZoneKeyboardLayout(
                     fromRotationOrDisplay = false,
                     callerName = "observeKeyboardHeight"

@@ -16,8 +16,16 @@ object KeyboardDetector {
         val updatedAtUptimeMs: Long
     )
 
+    data class KeyboardBoundsState(
+        val visible: Boolean,
+        val bounds: Rect
+    )
+
     private val _keyboardHeight = MutableStateFlow(0)
     val keyboardHeight: StateFlow<Int> = _keyboardHeight.asStateFlow()
+
+    private val _keyboardState = MutableStateFlow(KeyboardBoundsState(visible = false, bounds = Rect()))
+    val keyboardState: StateFlow<KeyboardBoundsState> = _keyboardState.asStateFlow()
 
     private val _isServiceConnected = MutableStateFlow(false)
     val isServiceConnected: StateFlow<Boolean> = _isServiceConnected.asStateFlow()
@@ -49,6 +57,11 @@ object KeyboardDetector {
             updatedAtUptimeMs = nowMs
         )
 
+        val newState = KeyboardBoundsState(visible = visible, bounds = Rect(boundsCopy))
+        if (_keyboardState.value != newState) {
+            _keyboardState.value = newState
+        }
+
         val shouldLog = synchronized(lastLoggedBounds) {
             if (boundsCopy != lastLoggedBounds) {
                 lastLoggedBounds.set(boundsCopy)
@@ -74,12 +87,13 @@ object KeyboardDetector {
 
     fun updateKeyboardHeight(heightPx: Int) {
         val sanitized = heightPx.coerceAtLeast(0)
-        if (sanitized == 0 && snapshot.visible) {
+        if (sanitized == 0 && (snapshot.visible || _keyboardState.value.visible)) {
             snapshot = KeyboardSnapshot(
                 visible = false,
                 bounds = Rect(),
                 updatedAtUptimeMs = SystemClock.uptimeMillis()
             )
+            _keyboardState.value = KeyboardBoundsState(visible = false, bounds = Rect())
             synchronized(lastLoggedBounds) {
                 lastLoggedBounds.setEmpty()
             }
