@@ -113,6 +113,12 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
     private var mouseOpenSeen: Boolean = false
 
     @Volatile
+    private var mouseFdOpened: Boolean = false
+
+    @Volatile
+    private var mouseDeviceCreated: Boolean = false
+
+    @Volatile
     private var mouseReportOkCount: Long = 0L
 
     @Volatile
@@ -190,11 +196,14 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
         lastErrorMessage = ""
         mouseStartSeen = false
         mouseOpenSeen = false
+        mouseFdOpened = false
+        mouseDeviceCreated = false
         mouseReportOkCount = 0L
         mouseReportFailCount = 0L
         mouseSeenEvents.clear()
 
         val fd = openUhidFd() ?: return false
+        mouseFdOpened = true
         mouseFd = fd
 
         val ok = sendCreate2(
@@ -208,6 +217,7 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
             descriptor = MOUSE_REPORT_DESCRIPTOR,
             isMouse = true
         )
+        mouseDeviceCreated = ok
         if (!ok) {
             closeMouseInternal()
         }
@@ -277,8 +287,9 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
             drainIncomingEvents(fd, isMouse = true)
         }
         val eventsLabel = if (mouseSeenEvents.isEmpty()) "none" else mouseSeenEvents.joinToString(",")
-        return "fdValid=$fdValid | start=$mouseStartSeen | open=$mouseOpenSeen | " +
-            "events=[$eventsLabel] | sentOk=$mouseReportOkCount | sentFail=$mouseReportFailCount | " +
+        return "fdOpened=$mouseFdOpened | mouseCreated=$mouseDeviceCreated | fdValid=$fdValid | " +
+            "start=$mouseStartSeen | open=$mouseOpenSeen | events=[$eventsLabel] | " +
+            "sentOk=$mouseReportOkCount | sentFail=$mouseReportFailCount | " +
             "lastErr=${lastErrorMessage.ifBlank { "none" }}"
     }
 

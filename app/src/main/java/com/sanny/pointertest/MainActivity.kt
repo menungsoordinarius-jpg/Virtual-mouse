@@ -109,6 +109,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         applySystemBarsAppearanceAndInsets()
+        binding.tvAppVersion.text = "v${BuildConfig.VERSION_NAME}"
         BackendSelector.init(this)
         ControllerConfigStore.ensureLoaded(this)
 

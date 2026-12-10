@@ -8,6 +8,7 @@ class PointerTestApp : Application() {
     override fun onCreate() {
         super.onCreate()
         LogConsoleStore.init()
+        Logger.log("App", "Versi aplikasi: v${BuildConfig.VERSION_NAME} (code=${BuildConfig.VERSION_CODE})")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             try {
                 HiddenApiBypass.addHiddenApiExemptions("")

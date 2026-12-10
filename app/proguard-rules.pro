@@ -19,3 +19,11 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+-keep class com.sanny.pointertest.ControllerUhidUserService {
+    public <init>();
+    public <init>(android.content.Context);
+    *;
+}
+-keep class com.sanny.pointertest.IControllerUhidService { *; }
+-keep class com.sanny.pointertest.IControllerUhidService$** { *; }

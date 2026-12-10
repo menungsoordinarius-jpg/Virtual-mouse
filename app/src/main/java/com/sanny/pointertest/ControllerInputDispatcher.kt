@@ -4,7 +4,9 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.ServiceConnection
 import android.os.IBinder
+import android.os.Looper
 import android.os.SystemClock
+import android.content.pm.PackageManager
 import android.view.InputDevice
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
@@ -23,6 +25,11 @@ import rikka.shizuku.Shizuku
 import java.util.concurrent.Executors
 
 class ControllerInputDispatcher(private val appContext: Context) {
+
+    companion object {
+        private const val BIND_TIMEOUT_MS = 10_000L
+        private const val USER_SERVICE_SUFFIX = "controller_uhid"
+    }
 
     private val inputExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "ControllerInputThread").apply { isDaemon = true }
@@ -119,7 +126,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
             } catch (t: Throwable) {
                 Logger.log(
                     "Controller",
-                    "UHID gagal saat openKeyboard (${t.javaClass.simpleName}: ${t.message}); memakai cadangan injectInputEvent."
+                    "Tahap 3/4: openKeyboard gagal (${t.javaClass.simpleName}: ${t.message}); keyboard memakai cadangan injectInputEvent."
                 )
                 false
             }
@@ -130,7 +137,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
             } catch (t: Throwable) {
                 Logger.log(
                     "Controller",
-                    "Mouse UHID gagal saat openMouse (${t.javaClass.simpleName}: ${t.message})."
+                    "Tahap 3/4: openMouse gagal (${t.javaClass.simpleName}: ${t.message})."
                 )
                 false
             }
@@ -142,7 +149,8 @@ class ControllerInputDispatcher(private val appContext: Context) {
             }
             Logger.log(
                 "Controller",
-                "Hasil openMouse()=$mouseOpened | err=${mouseErr.ifBlank { "none" }} | $mouseDiag"
+                "Tahap 3/4: buka /dev/uhid & buat perangkat -> keyboard=$kbdOpened (err=${kbdErr.ifBlank { "none" }}) | " +
+                    "mouse=$mouseOpened (err=${mouseErr.ifBlank { "none" }}) | $mouseDiag"
             )
 
             if (!isControllerActive) {
@@ -172,7 +180,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
                 ControllerStateController.setInputModeLabel("Aktif (Inject Cadangan)")
                 Logger.log(
                     "Controller",
-                    "UHID gagal dibuka ($kbdErr); memakai cadangan injectInputEvent."
+                    "UHID gagal dibuka (kbdErr=$kbdErr, mouseErr=$mouseErr); memakai cadangan injectInputEvent."
                 )
             }
 
@@ -756,23 +764,65 @@ class ControllerInputDispatcher(private val appContext: Context) {
 
     private suspend fun bindUhidServiceWithTimeout(): IControllerUhidService? {
         uhidService?.let { existing ->
-            if (existing.asBinder().isBinderAlive) return existing
+            val alive = try {
+                existing.asBinder().isBinderAlive && existing.asBinder().pingBinder()
+            } catch (_: Throwable) {
+                false
+            }
+            if (alive) {
+                Logger.log("Controller", "Tahap 2/4: memakai UserService yang sudah tersambung (binderAlive=true)")
+                return existing
+            }
+            uhidService = null
+        }
+
+        // Bersihkan binding lama yang mungkin tertinggal sebelum memanggil bindUserService baru
+        val staleArgs = userServiceArgs
+        val staleConn = serviceConnection
+        userServiceArgs = null
+        serviceConnection = null
+        bindDeferred = null
+        if (staleArgs != null && staleConn != null) {
+            try {
+                Shizuku.unbindUserService(staleArgs, staleConn, false)
+            } catch (_: Throwable) {}
         }
 
         val deferred = CompletableDeferred<IControllerUhidService?>()
         bindDeferred = deferred
 
-        val args = Shizuku.UserServiceArgs(
-            ComponentName(appContext.packageName, ControllerUhidUserService::class.java.name)
-        )
+        val serviceVersion = BuildConfig.VERSION_CODE * 100 + 5
+        val component = ComponentName(appContext.packageName, ControllerUhidUserService::class.java.name)
+        val args = Shizuku.UserServiceArgs(component)
             .daemon(false)
-            .processNameSuffix("controller_uhid")
+            .processNameSuffix(USER_SERVICE_SUFFIX)
             .debuggable(BuildConfig.DEBUG)
-            .version(BuildConfig.VERSION_CODE * 100 + 4)
+            .version(serviceVersion)
 
+        val bindStartMs = SystemClock.uptimeMillis()
+        lateinit var connRef: ServiceConnection
         val conn = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-                val stub = IControllerUhidService.Stub.asInterface(service)
+                val elapsedMs = (SystemClock.uptimeMillis() - bindStartMs).coerceAtLeast(0L)
+                val binderAlive = try {
+                    service?.isBinderAlive == true
+                } catch (_: Throwable) {
+                    false
+                }
+                val stub = if (service != null) IControllerUhidService.Stub.asInterface(service) else null
+                Logger.log(
+                    "Controller",
+                    "Tahap 2/4: onServiceConnected tersambung (${elapsedMs}ms) | " +
+                        "name=${name?.flattenToShortString() ?: "null"} | serviceNonNull=${service != null} | " +
+                        "binderAlive=$binderAlive | stubNonNull=${stub != null} | " +
+                        "thread=${Thread.currentThread().name}"
+                )
+                if (!isControllerActive || deferred.isCancelled || (deferred.isCompleted && serviceConnection !== this)) {
+                    try {
+                        Shizuku.unbindUserService(args, this, false)
+                    } catch (_: Throwable) {}
+                    return
+                }
                 uhidService = stub
                 if (!deferred.isCompleted) {
                     deferred.complete(stub)
@@ -780,6 +830,11 @@ class ControllerInputDispatcher(private val appContext: Context) {
             }
 
             override fun onServiceDisconnected(name: ComponentName?) {
+                val elapsedMs = (SystemClock.uptimeMillis() - bindStartMs).coerceAtLeast(0L)
+                Logger.log(
+                    "Controller",
+                    "UserService onServiceDisconnected (${elapsedMs}ms) | name=${name?.flattenToShortString() ?: "null"}"
+                )
                 uhidService = null
                 if (!deferred.isCompleted) {
                     deferred.complete(null)
@@ -796,22 +851,89 @@ class ControllerInputDispatcher(private val appContext: Context) {
                     Logger.log("Controller", "Koneksi UHID UserService terputus; beralih ke cadangan injectInputEvent.")
                 }
             }
+
+            override fun onBindingDied(name: ComponentName?) {
+                val elapsedMs = (SystemClock.uptimeMillis() - bindStartMs).coerceAtLeast(0L)
+                Logger.log(
+                    "Controller",
+                    "UserService onBindingDied (${elapsedMs}ms) | name=${name?.flattenToShortString() ?: "null"}"
+                )
+                uhidService = null
+                if (!deferred.isCompleted) {
+                    deferred.complete(null)
+                }
+            }
+
+            override fun onNullBinding(name: ComponentName?) {
+                val elapsedMs = (SystemClock.uptimeMillis() - bindStartMs).coerceAtLeast(0L)
+                Logger.log(
+                    "Controller",
+                    "UserService onNullBinding (${elapsedMs}ms) | name=${name?.flattenToShortString() ?: "null"}"
+                )
+                uhidService = null
+                if (!deferred.isCompleted) {
+                    deferred.complete(null)
+                }
+            }
         }
+        connRef = conn
 
         userServiceArgs = args
         serviceConnection = conn
 
+        val shizukuPing = try { Shizuku.pingBinder() } catch (_: Throwable) { false }
+        val shizukuPerm = try {
+            shizukuPing && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+        } catch (_: Throwable) { false }
+        val shizukuVer = try { if (shizukuPing) Shizuku.getVersion() else -1 } catch (_: Throwable) { -1 }
+        val isMainThread = Looper.myLooper() == Looper.getMainLooper()
+
+        Logger.log(
+            "Controller",
+            "Tahap 1/4: bindUserService dipanggil | component=${component.flattenToShortString()} | " +
+                "suffix=$USER_SERVICE_SUFFIX | version=$serviceVersion | debuggable=${BuildConfig.DEBUG} | " +
+                "shizukuPing=$shizukuPing | shizukuPerm=$shizukuPerm | shizukuVer=$shizukuVer | " +
+                "thread=${Thread.currentThread().name} | isMainThread=$isMainThread"
+        )
+
         try {
             Shizuku.bindUserService(args, conn)
         } catch (t: Throwable) {
-            Logger.log("Controller", "Gagal bindUserService UHID: ${t.message}")
+            Logger.log(
+                "Controller",
+                "Tahap 1/4 GAGAL: Shizuku.bindUserService melempar ${t.javaClass.name}: ${t.message}"
+            )
+            userServiceArgs = null
+            serviceConnection = null
+            bindDeferred = null
             if (!deferred.isCompleted) deferred.complete(null)
             return null
         }
 
-        return withTimeoutOrNull(2000L) {
+        val bound = withTimeoutOrNull(BIND_TIMEOUT_MS) {
             deferred.await()
         }
+        if (bound == null) {
+            val elapsedMs = (SystemClock.uptimeMillis() - bindStartMs).coerceAtLeast(0L)
+            val pingAfter = try { Shizuku.pingBinder() } catch (_: Throwable) { false }
+            val permAfter = try {
+                pingAfter && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+            } catch (_: Throwable) { false }
+            Logger.log(
+                "Controller",
+                "Tahap 2/4 GAGAL: timeout menunggu onServiceConnected (${elapsedMs}ms / batas=${BIND_TIMEOUT_MS}ms) | " +
+                    "shizukuPing=$pingAfter | shizukuPerm=$permAfter"
+            )
+            if (serviceConnection === connRef) {
+                userServiceArgs = null
+                serviceConnection = null
+                bindDeferred = null
+            }
+            try {
+                Shizuku.unbindUserService(args, connRef, false)
+            } catch (_: Throwable) {}
+        }
+        return bound
     }
 
     private fun unbindUhidServiceInternal() {
@@ -882,7 +1004,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
 
         Logger.log(
             "Controller",
-            "InputDevice check (total=${ids.size}): mouseUhidTerdaftar=${if (foundUhidMouse) "ya" else "TIDAK"} | $updatedDiag"
+            "Tahap 4/4: InputDevice check (total=${ids.size}): mouseUhidTerdaftar=${if (foundUhidMouse) "ya" else "TIDAK"} | $updatedDiag"
         )
         for (line in deviceLogs) {
             Logger.log("Controller", line)
