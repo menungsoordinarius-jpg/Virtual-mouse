@@ -491,6 +491,100 @@
                 android:tag="toggle_pointer_button"
                 android:text="@string/action_start_pointer" />
 
+            <!-- Label Kelompok: Controller -->
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp"
+                android:paddingBottom="6dp"
+                android:text="@string/section_controller"
+                android:textColor="?attr/oneUiTextSecondary"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <!-- Kartu Controller (Tahap 1) -->
+            <com.google.android.material.card.MaterialCardView
+                style="@style/Widget.PointerTest.OneUiCard"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="16dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:padding="16dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:minHeight="36dp"
+                        android:orientation="horizontal"
+                        android:paddingBottom="10dp">
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="8dp"
+                            android:layout_weight="1"
+                            android:text="@string/label_controller_status"
+                            android:textColor="?attr/oneUiTextPrimary"
+                            android:textSize="14sp" />
+
+                        <TextView
+                            android:id="@+id/tvControllerStatus"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:background="@drawable/bg_status_badge_red"
+                            android:paddingStart="10dp"
+                            android:paddingTop="4dp"
+                            android:paddingEnd="10dp"
+                            android:paddingBottom="4dp"
+                            android:tag="controller_status"
+                            android:text="@string/status_controller_off"
+                            android:textColor="@color/oneui_chip_red_text"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal">
+
+                        <Button
+                            android:id="@+id/btnToggleController"
+                            style="@style/Widget.PointerTest.PillButton"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:minHeight="48dp"
+                            android:tag="controller_toggle_button"
+                            android:text="@string/action_controller_on" />
+
+                        <Button
+                            android:id="@+id/btnEditController"
+                            style="@style/Widget.PointerTest.SecondaryActionButton"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="8dp"
+                            android:minHeight="48dp"
+                            android:tag="controller_edit_button"
+                            android:text="@string/action_controller_edit" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:text="@string/controller_helper"
+                        android:textColor="?attr/oneUiTextSecondary"
+                        android:textSize="12sp" />
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+
             <!-- Label Kelompok: Opsi (sementara) -->
             <TextView
                 android:layout_width="wrap_content"

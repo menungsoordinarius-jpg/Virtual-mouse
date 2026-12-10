@@ -61,6 +61,17 @@
                 android:value="Overlay virtual pointer and touch zone controller" />
         </service>
 
+        <!-- Foreground Service untuk Controller Game melayang & UHID -->
+        <service
+            android:name=".ControllerService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Floating game controller overlay and UHID keyboard service" />
+        </service>
+
         <!-- AccessibilityService minimal untuk deteksi batas jendela keyboard IME -->
         <service
             android:name=".KeyboardAccessibilityService"

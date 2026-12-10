@@ -70,6 +70,36 @@ class PointerService : Service() {
 
         private val _windowTypeStatus = MutableStateFlow("Tidak aktif")
         val windowTypeStatus: StateFlow<String> = _windowTypeStatus.asStateFlow()
+
+        @Volatile
+        private var activeInstance: PointerService? = null
+
+        fun controllerMouseButtonDown(button: Int): Boolean {
+            val svc = activeInstance ?: return false
+            if (svc.isServiceDestroyed) return false
+            val x = svc.engine.pointerX
+            val y = svc.engine.pointerY
+            svc.injectionChannel.trySend(GestureCommand.MouseDragStart(x, y, button))
+            return true
+        }
+
+        fun controllerMouseButtonUp(button: Int): Boolean {
+            val svc = activeInstance ?: return false
+            if (svc.isServiceDestroyed) return false
+            val x = svc.engine.pointerX
+            val y = svc.engine.pointerY
+            svc.injectionChannel.trySend(
+                GestureCommand.MouseDragEnd(
+                    x = x,
+                    y = y,
+                    totalDx = 0f,
+                    totalDy = 0f,
+                    button = button,
+                    isCancel = false
+                )
+            )
+            return true
+        }
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -787,6 +817,7 @@ class PointerService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
         createNotificationChannel()
 
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -878,6 +909,7 @@ class PointerService : Service() {
     override fun onDestroy() {
         super.onDestroy()
         isServiceDestroyed = true
+        activeInstance = null
         try {
             PointerServiceController.setRunning(false)
             BasePointerTileService.requestBothTilesUpdate(this)
@@ -1083,6 +1115,8 @@ class PointerService : Service() {
 
         if (cursorView == null && touchZoneView == null) {
             _windowTypeStatus.value = "Gagal dipasang (butuh izin overlay)"
+        } else {
+            ControllerService.notifyPointerOverlayAttached(this)
         }
     }
 

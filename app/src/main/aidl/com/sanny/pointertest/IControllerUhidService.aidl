@@ -1,0 +1,9 @@
+package com.sanny.pointertest;
+
+interface IControllerUhidService {
+    void destroy() = 16777114;
+    boolean openKeyboard() = 1;
+    boolean sendKeyReport(int modifierMask, in byte[] keyCodes) = 2;
+    void closeKeyboard() = 3;
+    String getLastError() = 4;
+}

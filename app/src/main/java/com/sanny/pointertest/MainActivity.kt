@@ -49,12 +49,27 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private enum class PendingStartTarget {
+        NONE,
+        POINTER,
+        CONTROLLER_ON,
+        CONTROLLER_EDIT
+    }
+
+    private var pendingStartTarget: PendingStartTarget = PendingStartTarget.NONE
+
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { isGranted ->
+        val target = pendingStartTarget
+        pendingStartTarget = PendingStartTarget.NONE
         Logger.log("Notification", "Izin POST_NOTIFICATIONS: ${if (isGranted) "Diberikan" else "Ditolak"}")
         if (isGranted) {
-            startPointerServiceInternal()
+            when (target) {
+                PendingStartTarget.CONTROLLER_ON -> ControllerService.turnControllerOn(this)
+                PendingStartTarget.CONTROLLER_EDIT -> ControllerService.enterEditMode(this)
+                else -> startPointerServiceInternal()
+            }
         } else {
             Toast.makeText(this, "Izin notifikasi diperlukan untuk menjalankan foreground service", Toast.LENGTH_LONG).show()
         }
@@ -314,6 +329,55 @@ class MainActivity : AppCompatActivity() {
         binding.cardClickModeFast.setOnClickListener {
             ClickModeSettings.set(this, ClickMode.CEPAT)
         }
+
+        binding.btnToggleController.setOnClickListener {
+            if (ControllerStateController.isControllerOn.value) {
+                ControllerService.turnControllerOff(this)
+            } else {
+                startControllerAction(PendingStartTarget.CONTROLLER_ON)
+            }
+        }
+
+        binding.btnEditController.setOnClickListener {
+            if (ControllerStateController.isEditMode.value) {
+                ControllerService.exitEditMode(this)
+            } else {
+                startControllerAction(PendingStartTarget.CONTROLLER_EDIT)
+            }
+        }
+    }
+
+    private fun startControllerAction(target: PendingStartTarget) {
+        val isAccessibilityReady =
+            KeyboardAccessibilityService.isConnected.value && KeyboardAccessibilityService.instance != null
+
+        if (!isAccessibilityReady && !OverlayManager.canDrawOverlays(this)) {
+            Toast.makeText(
+                this,
+                "Mohon berikan izin 'Tampil di atas aplikasi lain' terlebih dahulu",
+                Toast.LENGTH_LONG
+            ).show()
+            val intent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:$packageName")
+            )
+            overlayPermissionLauncher.launch(intent)
+            return
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                pendingStartTarget = target
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                return
+            }
+        }
+
+        when (target) {
+            PendingStartTarget.CONTROLLER_ON -> ControllerService.turnControllerOn(this)
+            PendingStartTarget.CONTROLLER_EDIT -> ControllerService.enterEditMode(this)
+            else -> Unit
+        }
     }
 
     private fun startPointer() {
@@ -338,6 +402,7 @@ class MainActivity : AppCompatActivity() {
         // 2. Cek izin POST_NOTIFICATIONS untuk Android 13+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                pendingStartTarget = PendingStartTarget.POINTER
                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                 return
             }
@@ -423,6 +488,59 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             ClickModeSettings.clickMode.collect { clickMode ->
                 updateClickModeSelection(clickMode)
+            }
+        }
+
+        lifecycleScope.launch {
+            ControllerStateController.isControllerOn.collect {
+                updateControllerUi()
+            }
+        }
+
+        lifecycleScope.launch {
+            ControllerStateController.isEditMode.collect {
+                updateControllerUi()
+            }
+        }
+
+        lifecycleScope.launch {
+            ControllerStateController.inputModeLabel.collect {
+                updateControllerUi()
+            }
+        }
+    }
+
+    private fun updateControllerUi() {
+        val isOn = ControllerStateController.isControllerOn.value
+        val isEdit = ControllerStateController.isEditMode.value
+        val statusLabel = ControllerStateController.inputModeLabel.value
+
+        binding.btnToggleController.text = getString(
+            if (isOn) R.string.action_controller_off else R.string.action_controller_on
+        )
+        binding.btnEditController.text = getString(
+            if (isEdit) R.string.action_controller_edit_done else R.string.action_controller_edit
+        )
+
+        binding.tvControllerStatus.text = statusLabel
+        when {
+            isEdit -> {
+                binding.tvControllerStatus.setBackgroundResource(R.drawable.bg_status_badge_warn)
+                binding.tvControllerStatus.setTextColor(
+                    ContextCompat.getColor(this, R.color.oneui_chip_warn_text)
+                )
+            }
+            isOn -> {
+                binding.tvControllerStatus.setBackgroundResource(R.drawable.bg_status_badge_green)
+                binding.tvControllerStatus.setTextColor(
+                    ContextCompat.getColor(this, R.color.oneui_chip_green_text)
+                )
+            }
+            else -> {
+                binding.tvControllerStatus.setBackgroundResource(R.drawable.bg_status_badge_red)
+                binding.tvControllerStatus.setTextColor(
+                    ContextCompat.getColor(this, R.color.oneui_chip_red_text)
+                )
             }
         }
     }
