@@ -64,10 +64,15 @@ class ControllerInputDispatcher(private val appContext: Context) {
     private var useUhidMouse = false
 
     @Volatile
+    private var useHidShellMouse = false
+
+    @Volatile
     private var uhidService: IControllerUhidService? = null
 
     @Volatile
     private var mouseMoveLogCount = 0
+
+    private val hidShellFallback = HidShellMouseFallback()
 
     private var userServiceArgs: Shizuku.UserServiceArgs? = null
     private var serviceConnection: ServiceConnection? = null
@@ -87,6 +92,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
             isControllerActive = true
             useUhid = false
             useUhidMouse = false
+            useHidShellMouse = false
             mouseMoveLogCount = 0
             resetMouseMotionStateLocked()
         }
@@ -111,13 +117,33 @@ class ControllerInputDispatcher(private val appContext: Context) {
 
             if (bound == null) {
                 useUhid = false
-                useUhidMouse = false
-                ControllerStateController.setUhidMouseActive(false)
-                ControllerStateController.setInputModeLabel("Aktif (Inject Cadangan)")
-                Logger.log(
-                    "Controller",
-                    "UHID gagal: koneksi Shizuku UserService tidak tersambung/timeout; memakai cadangan injectInputEvent."
-                )
+                val hidStarted = hidShellFallback.start(ControllerUhidUserService.MOUSE_REPORT_DESCRIPTOR)
+                if (!isControllerActive) {
+                    hidShellFallback.stop()
+                    return@launch
+                }
+                useHidShellMouse = hidStarted
+                useUhidMouse = hidStarted
+                ControllerStateController.setUhidMouseActive(hidStarted)
+                if (hidStarted) {
+                    ControllerStateController.setInputModeLabel("Aktif (Mouse HID Shell)")
+                    Logger.log(
+                        "Controller",
+                        "UserService gagal/timeout; mouse virtual aktif lewat cadangan /system/bin/hid (mode kamera relatif). Keyboard memakai cadangan injectInputEvent."
+                    )
+                    scope.launch(ioDispatcher) {
+                        delay(350L)
+                        if (isControllerActive) {
+                            logInputDevicesDiagnostics(null)
+                        }
+                    }
+                } else {
+                    ControllerStateController.setInputModeLabel("Aktif (Inject Cadangan)")
+                    Logger.log(
+                        "Controller",
+                        "UHID gagal: UserService timeout dan cadangan /system/bin/hid gagal; memakai cadangan injectInputEvent."
+                    )
+                }
                 return@launch
             }
 
@@ -158,37 +184,64 @@ class ControllerInputDispatcher(private val appContext: Context) {
                 return@launch
             }
 
-            useUhid = kbdOpened
-            useUhidMouse = mouseOpened
-            ControllerStateController.setUhidMouseActive(mouseOpened)
-
-            if (kbdOpened && mouseOpened) {
-                ControllerStateController.setInputModeLabel("Aktif (UHID + Mouse)")
-                Logger.log("Controller", "Perangkat keyboard & mouse virtual UHID aktif via Shizuku UserService (mode kamera relatif).")
-                syncPressedKeyboardStateLocked()
-            } else if (kbdOpened) {
-                ControllerStateController.setInputModeLabel("Aktif (UHID)")
-                Logger.log("Controller", "Perangkat keyboard virtual UHID aktif via Shizuku UserService.")
-                Logger.log("Controller", "Mouse UHID gagal dibuka ($mouseErr); mouse kembali memakai metode standar.")
-                syncPressedKeyboardStateLocked()
-            } else if (mouseOpened) {
-                ControllerStateController.setInputModeLabel("Aktif (Mouse UHID)")
-                Logger.log("Controller", "Keyboard UHID gagal dibuka ($kbdErr); keyboard memakai cadangan injectInputEvent.")
-                Logger.log("Controller", "Perangkat mouse virtual UHID aktif via Shizuku UserService (mode kamera relatif).")
-            } else {
-                unbindUhidServiceInternal()
-                ControllerStateController.setInputModeLabel("Aktif (Inject Cadangan)")
-                Logger.log(
-                    "Controller",
-                    "UHID gagal dibuka (kbdErr=$kbdErr, mouseErr=$mouseErr); memakai cadangan injectInputEvent."
-                )
+            var hidStarted = false
+            if (!mouseOpened) {
+                hidStarted = hidShellFallback.start(ControllerUhidUserService.MOUSE_REPORT_DESCRIPTOR)
+                if (!isControllerActive) {
+                    hidShellFallback.stop()
+                    unbindUhidServiceInternal()
+                    return@launch
+                }
             }
 
-            if (kbdOpened || mouseOpened) {
+            useUhid = kbdOpened
+            useHidShellMouse = !mouseOpened && hidStarted
+            useUhidMouse = mouseOpened || useHidShellMouse
+            ControllerStateController.setUhidMouseActive(useUhidMouse)
+
+            when {
+                kbdOpened && mouseOpened -> {
+                    ControllerStateController.setInputModeLabel("Aktif (UHID + Mouse)")
+                    Logger.log("Controller", "Perangkat keyboard & mouse virtual UHID aktif via Shizuku UserService (mode kamera relatif).")
+                    syncPressedKeyboardStateLocked()
+                }
+                kbdOpened && useHidShellMouse -> {
+                    ControllerStateController.setInputModeLabel("Aktif (UHID + HID Shell)")
+                    Logger.log("Controller", "Perangkat keyboard UHID aktif; mouse virtual aktif via cadangan /system/bin/hid.")
+                    syncPressedKeyboardStateLocked()
+                }
+                kbdOpened -> {
+                    ControllerStateController.setInputModeLabel("Aktif (UHID)")
+                    Logger.log("Controller", "Perangkat keyboard virtual UHID aktif via Shizuku UserService.")
+                    Logger.log("Controller", "Mouse UHID & cadangan /system/bin/hid gagal ($mouseErr); mouse kembali memakai metode standar.")
+                    syncPressedKeyboardStateLocked()
+                }
+                mouseOpened -> {
+                    ControllerStateController.setInputModeLabel("Aktif (Mouse UHID)")
+                    Logger.log("Controller", "Keyboard UHID gagal dibuka ($kbdErr); keyboard memakai cadangan injectInputEvent.")
+                    Logger.log("Controller", "Perangkat mouse virtual UHID aktif via Shizuku UserService (mode kamera relatif).")
+                }
+                useHidShellMouse -> {
+                    unbindUhidServiceInternalPreserveHidShell()
+                    ControllerStateController.setInputModeLabel("Aktif (Mouse HID Shell)")
+                    Logger.log("Controller", "Keyboard UHID gagal dibuka ($kbdErr); mouse virtual aktif via cadangan /system/bin/hid.")
+                }
+                else -> {
+                    unbindUhidServiceInternal()
+                    ControllerStateController.setInputModeLabel("Aktif (Inject Cadangan)")
+                    Logger.log(
+                        "Controller",
+                        "UHID gagal dibuka (kbdErr=$kbdErr, mouseErr=$mouseErr); memakai cadangan injectInputEvent."
+                    )
+                }
+            }
+
+            if (kbdOpened || useUhidMouse) {
+                val diagService = if (kbdOpened || mouseOpened) bound else null
                 scope.launch(ioDispatcher) {
                     delay(350L)
                     if (isControllerActive) {
-                        logInputDevicesDiagnostics(bound)
+                        logInputDevicesDiagnostics(diagService)
                     }
                 }
             }
@@ -199,6 +252,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
         synchronized(stateLock) {
             isControllerActive = false
             useUhidMouse = false
+            useHidShellMouse = false
             resetMouseMotionStateLocked()
         }
         ControllerStateController.setUhidMouseActive(false)
@@ -414,10 +468,14 @@ class ControllerInputDispatcher(private val appContext: Context) {
                 service.sendKeyReport(0, ByteArray(0))
             } catch (_: Throwable) {}
         }
-        if (useUhidMouse && service != null) {
-            try {
-                service.sendMouseReport(0, 0, 0, 0)
-            } catch (_: Throwable) {}
+        if (useUhidMouse) {
+            if (useHidShellMouse) {
+                hidShellFallback.sendReport(0, 0, 0, 0)
+            } else if (service != null) {
+                try {
+                    service.sendMouseReport(0, 0, 0, 0)
+                } catch (_: Throwable) {}
+            }
         }
 
         val keysToRelease: List<Int>
@@ -437,8 +495,31 @@ class ControllerInputDispatcher(private val appContext: Context) {
     }
 
     private fun sendMouseReportOnIo(buttonsMask: Int, dx: Int, dy: Int, wheel: Int): Boolean {
-        val service = uhidService
-        if (!useUhidMouse || service == null) return false
+        if (!useUhidMouse) return false
+
+        if (useHidShellMouse) {
+            val sentShell = hidShellFallback.sendReport(buttonsMask, dx, dy, wheel)
+            if (sentShell) {
+                if ((dx != 0 || dy != 0) && mouseMoveLogCount < 3) {
+                    mouseMoveLogCount++
+                    Logger.log(
+                        "Controller",
+                        "Mouse HID Shell delta terkirim #$mouseMoveLogCount: mask=$buttonsMask dx=$dx dy=$dy wheel=$wheel"
+                    )
+                }
+                return true
+            }
+            synchronized(stateLock) {
+                useHidShellMouse = false
+                useUhidMouse = false
+                resetMouseMotionStateLocked()
+            }
+            ControllerStateController.setUhidMouseActive(false)
+            updateActiveInputModeLabelLocked()
+            return false
+        }
+
+        val service = uhidService ?: return false
 
         val sent = try {
             service.sendMouseReport(buttonsMask, dx, dy, wheel)
@@ -496,8 +577,10 @@ class ControllerInputDispatcher(private val appContext: Context) {
     private fun updateActiveInputModeLabelLocked() {
         if (!isControllerActive) return
         val label = when {
+            useUhid && useHidShellMouse -> "Aktif (UHID + HID Shell)"
             useUhid && useUhidMouse -> "Aktif (UHID + Mouse)"
             useUhid -> "Aktif (UHID)"
+            useHidShellMouse -> "Aktif (Mouse HID Shell)"
             useUhidMouse -> "Aktif (Mouse UHID)"
             else -> "Aktif (Inject Cadangan)"
         }
@@ -791,8 +874,11 @@ class ControllerInputDispatcher(private val appContext: Context) {
         val deferred = CompletableDeferred<IControllerUhidService?>()
         bindDeferred = deferred
 
-        val serviceVersion = BuildConfig.VERSION_CODE * 100 + 5
-        val component = ComponentName(appContext.packageName, ControllerUhidUserService::class.java.name)
+        val serviceVersion = BuildConfig.VERSION_CODE * 100 + 6
+        val component = ComponentName(
+            BuildConfig.APPLICATION_ID,
+            ControllerUhidUserService::class.java.name
+        )
         val args = Shizuku.UserServiceArgs(component)
             .daemon(false)
             .processNameSuffix(USER_SERVICE_SUFFIX)
@@ -932,16 +1018,44 @@ class ControllerInputDispatcher(private val appContext: Context) {
             try {
                 Shizuku.unbindUserService(args, connRef, false)
             } catch (_: Throwable) {}
+            dumpUserServiceTimeoutLogcat()
         }
         return bound
     }
 
+    private fun unbindUhidServiceInternalPreserveHidShell() {
+        val service = uhidService
+        uhidService = null
+        if (service != null) {
+            try {
+                service.closeKeyboard()
+            } catch (_: Throwable) {}
+            try {
+                service.closeMouse()
+            } catch (_: Throwable) {}
+        }
+
+        val args = userServiceArgs
+        val conn = serviceConnection
+        userServiceArgs = null
+        serviceConnection = null
+        bindDeferred = null
+
+        if (args != null && conn != null) {
+            try {
+                Shizuku.unbindUserService(args, conn, true)
+            } catch (_: Throwable) {}
+        }
+    }
+
     private fun unbindUhidServiceInternal() {
+        hidShellFallback.stop()
         val service = uhidService
         uhidService = null
         synchronized(stateLock) {
             useUhid = false
             useUhidMouse = false
+            useHidShellMouse = false
             resetMouseMotionStateLocked()
         }
         ControllerStateController.setUhidMouseActive(false)
@@ -967,11 +1081,43 @@ class ControllerInputDispatcher(private val appContext: Context) {
         }
     }
 
-    private fun logInputDevicesDiagnostics(bound: IControllerUhidService) {
-        val updatedDiag = try {
-            bound.mouseDebugInfo
-        } catch (t: Throwable) {
-            "err:${t.message}"
+    private fun dumpUserServiceTimeoutLogcat() {
+        Logger.log(
+            "ShizukuLogcat",
+            "Mengambil logcat lewat Shizuku (filter: controller_uhid, ControllerUhidUserService, Shizuku, AndroidRuntime)..."
+        )
+        val (exitCode, rawOutput) = EventInjector.executeShellCommand("logcat -d -t 400 -v time")
+        if (exitCode != 0 && rawOutput.startsWith("Exception:")) {
+            Logger.log("ShizukuLogcat", "Gagal mengambil logcat via Shizuku: $rawOutput")
+            return
+        }
+        val needles = listOf("controller_uhid", "ControllerUhidUserService", "Shizuku", "AndroidRuntime")
+        val matched = rawOutput.lineSequence()
+            .filter { line -> needles.any { needle -> line.contains(needle, ignoreCase = true) } }
+            .toList()
+        if (matched.isEmpty()) {
+            Logger.log(
+                "ShizukuLogcat",
+                "Tidak ada baris cocok di 400 baris logcat terakhir (exitCode=$exitCode)."
+            )
+            return
+        }
+        val tail = if (matched.size > 60) matched.takeLast(60) else matched
+        Logger.log("ShizukuLogcat", "Menampilkan ${tail.size}/${matched.size} baris logcat (exitCode=$exitCode):")
+        for (line in tail) {
+            Logger.log("ShizukuLogcat", line)
+        }
+    }
+
+    private fun logInputDevicesDiagnostics(bound: IControllerUhidService?) {
+        val updatedDiag = if (bound != null) {
+            try {
+                bound.mouseDebugInfo
+            } catch (t: Throwable) {
+                "err:${t.message}"
+            }
+        } else {
+            hidShellFallback.getStatusSummary()
         }
         val ids = try {
             InputDevice.getDeviceIds()

@@ -16,8 +16,10 @@ import java.nio.ByteOrder
 @Keep
 class ControllerUhidUserService : IControllerUhidService.Stub {
 
+    @Keep
     constructor() : super()
 
+    @Keep
     constructor(@Suppress("UNUSED_PARAMETER") context: Context) : super()
 
     companion object {
@@ -63,7 +65,7 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
         )
 
         // Deskriptor HID standar Mouse Relatif (3 tombol + X + Y + Wheel)
-        private val MOUSE_REPORT_DESCRIPTOR = byteArrayOf(
+        internal val MOUSE_REPORT_DESCRIPTOR = byteArrayOf(
             0x05.toByte(), 0x01.toByte(), // Usage Page (Generic Desktop)
             0x09.toByte(), 0x02.toByte(), // Usage (Mouse)
             0xA1.toByte(), 0x01.toByte(), // Collection (Application)
