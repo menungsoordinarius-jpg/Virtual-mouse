@@ -5,4 +5,5 @@ oneway interface IRawTouchCallback {
     void onMouseDragLog(int button, boolean started, float totalDx, float totalDy);
     void onMouseWheel(float vScroll);
     void onRawTouchStopped(String reason);
+    void onRawTouchStartResult(boolean success, String info);
 }
