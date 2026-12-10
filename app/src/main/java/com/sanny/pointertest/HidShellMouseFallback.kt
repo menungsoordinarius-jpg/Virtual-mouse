@@ -1,11 +1,16 @@
 package com.sanny.pointertest
 
+import android.os.SystemClock
+import android.view.InputDevice
 import rikka.shizuku.Shizuku
 import java.io.BufferedOutputStream
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.lang.reflect.InvocationTargetException
 import java.nio.charset.StandardCharsets
+import java.util.Collections
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Cadangan mouse virtual UHID tanpa UserService menggunakan /system/bin/hid melalui proses shell Shizuku.
@@ -17,11 +22,24 @@ class HidShellMouseFallback {
         private const val VENDOR_ID = 0x1234
         private const val PRODUCT_ID = 0x5679
         private const val DEVICE_NAME = "PointerTest Controller Mouse"
+        private const val REGISTER_WAIT_MS = 500L
     }
 
     private val lock = Any()
     private var process: Process? = null
     private var outputStream: BufferedOutputStream? = null
+    private var stdoutThread: Thread? = null
+    private var stderrThread: Thread? = null
+    private var waiterThread: Thread? = null
+
+    private val hasExited = AtomicBoolean(false)
+    private val exitLogged = AtomicBoolean(false)
+    private val exitCodeHolder = AtomicInteger(Int.MIN_VALUE)
+    private val stdoutLines = Collections.synchronizedList(mutableListOf<String>())
+    private val stderrLines = Collections.synchronizedList(mutableListOf<String>())
+
+    @Volatile
+    private var readyForReportsAtMs: Long = 0L
 
     @Volatile
     private var lastStdoutLine: String = ""
@@ -37,12 +55,19 @@ class HidShellMouseFallback {
 
     fun start(descriptor: ByteArray): Boolean {
         stop()
+        hasExited.set(false)
+        exitLogged.set(false)
+        exitCodeHolder.set(Int.MIN_VALUE)
+        stdoutLines.clear()
+        stderrLines.clear()
         lastStdoutLine = ""
         lastStderrLine = ""
         reportOkCount = 0L
         reportFailCount = 0L
+        readyForReportsAtMs = 0L
 
-        Logger.log("HidShell", "Menjalankan cadangan /system/bin/hid via proses shell Shizuku...")
+        val command = arrayListOf("/system/bin/hid", "-")
+        Logger.log("HidShell", "Perintah dijalankan: ${command.joinToString(" ")}")
 
         val proc: Process = try {
             val newProcessMethod = Shizuku::class.java.getDeclaredMethod(
@@ -55,7 +80,7 @@ class HidShellMouseFallback {
             }
             newProcessMethod.invoke(
                 null,
-                arrayOf("sh", "-c", "if [ -x /system/bin/hid ]; then exec /system/bin/hid -; else echo 'HID_BIN_NOT_FOUND' >&2; exit 127; fi"),
+                command.toTypedArray(),
                 null,
                 null
             ) as Process
@@ -63,19 +88,23 @@ class HidShellMouseFallback {
             val actual = (t as? InvocationTargetException)?.targetException ?: t
             Logger.log(
                 "HidShell",
-                "Gagal memulai proses shell Shizuku untuk /system/bin/hid: ${actual.javaClass.simpleName} - ${actual.message}"
+                "Gagal memulai proses /system/bin/hid: ${actual.javaClass.simpleName} - ${actual.message}"
             )
             return false
         }
 
         val out = BufferedOutputStream(proc.outputStream)
+        val outThread = startStreamReaderThread(proc, isError = false)
+        val errThread = startStreamReaderThread(proc, isError = true)
+        val waitThread = startExitWaiterThread(proc, outThread, errThread)
+
         synchronized(lock) {
             process = proc
             outputStream = out
+            stdoutThread = outThread
+            stderrThread = errThread
+            waiterThread = waitThread
         }
-
-        startStreamReaderThread(proc, isError = false)
-        startStreamReaderThread(proc, isError = true)
 
         val descriptorCsv = descriptor.joinToString(",") { (it.toInt() and 0xFF).toString() }
         val registerJson =
@@ -85,53 +114,76 @@ class HidShellMouseFallback {
         try {
             out.write(registerJson.toByteArray(StandardCharsets.UTF_8))
             out.flush()
-            Logger.log("HidShell", "Perintah register mouse virtual dikirim ke /system/bin/hid (descriptor=${descriptor.size} byte).")
+            readyForReportsAtMs = SystemClock.uptimeMillis() + REGISTER_WAIT_MS
+            Logger.log(
+                "HidShell",
+                "JSON register dikirim (id=$DEVICE_ID, name=$DEVICE_NAME, vid=0x${VENDOR_ID.toString(16)}, pid=0x${PRODUCT_ID.toString(16)}, bus=usb, descriptor=${descriptor.size} byte). Menunggu ${REGISTER_WAIT_MS}ms..."
+            )
         } catch (t: Throwable) {
             Logger.log(
                 "HidShell",
-                "Gagal menulis perintah register ke /system/bin/hid: ${t.javaClass.simpleName} - ${t.message}"
+                "Gagal menulis JSON register ke /system/bin/hid: ${t.javaClass.simpleName} - ${t.message}"
             )
             stop()
             return false
         }
 
         try {
-            Thread.sleep(300L)
+            Thread.sleep(REGISTER_WAIT_MS)
         } catch (_: InterruptedException) {}
 
-        val alive = try {
-            proc.isAlive
-        } catch (_: Throwable) {
-            false
-        }
-
+        val alive = !hasExited.get() && isProcessAliveSafe(proc)
         if (!alive) {
-            val exitCode = try {
-                proc.exitValue()
-            } catch (_: Throwable) {
-                -1
+            try {
+                waitThread.join(1000L)
+            } catch (_: InterruptedException) {}
+            val code = if (exitCodeHolder.get() != Int.MIN_VALUE) {
+                exitCodeHolder.get()
+            } else {
+                try {
+                    proc.waitFor()
+                } catch (_: Throwable) {
+                    -1
+                }
             }
-            val outMsg = lastStdoutLine.ifBlank { "none" }
-            val errMsg = lastStderrLine.ifBlank { "none" }
+            try {
+                outThread.join(250L)
+                errThread.join(250L)
+            } catch (_: InterruptedException) {}
+
+            val outMsg = formatLines(stdoutLines, lastStdoutLine)
+            val errMsg = formatLines(stderrLines, lastStderrLine)
+            exitLogged.set(true)
             Logger.log(
                 "HidShell",
-                "Cadangan /system/bin/hid berhenti dini | exitCode=$exitCode | stdout=$outMsg | stderr=$errMsg"
+                "Cadangan /system/bin/hid berhenti dini | exitCode=$code | stdout=$outMsg | stderr=$errMsg"
             )
             stop()
             return false
         }
 
+        val outMsg = formatLines(stdoutLines, lastStdoutLine)
+        val errMsg = formatLines(stderrLines, lastStderrLine)
         Logger.log(
             "HidShell",
-            "Cadangan /system/bin/hid aktif (proses hidup & register diterima | stdout=${lastStdoutLine.ifBlank { "none" }} | stderr=${lastStderrLine.ifBlank { "none" }})."
+            "Cadangan /system/bin/hid aktif (stdin terbuka | stdout=$outMsg | stderr=$errMsg)."
         )
+        logVirtualMouseInputDeviceCheck()
         return true
     }
 
     fun sendReport(buttonsMask: Int, dx: Int, dy: Int, wheel: Int): Boolean {
+        val now = SystemClock.uptimeMillis()
+        val waitRemaining = readyForReportsAtMs - now
+        if (waitRemaining > 0L) {
+            try {
+                Thread.sleep(waitRemaining.coerceAtMost(REGISTER_WAIT_MS))
+            } catch (_: InterruptedException) {}
+        }
+
         val out = synchronized(lock) { outputStream }
         val proc = synchronized(lock) { process }
-        if (out == null || proc == null || !proc.isAlive) {
+        if (out == null || proc == null || hasExited.get() || !isProcessAliveSafe(proc)) {
             reportFailCount++
             Logger.log(
                 "HidShell",
@@ -180,23 +232,33 @@ class HidShellMouseFallback {
     }
 
     fun getStatusSummary(): String {
-        val alive = synchronized(lock) { process?.isAlive == true }
+        val proc = synchronized(lock) { process }
+        val alive = proc != null && !hasExited.get() && isProcessAliveSafe(proc)
         return "hidShellAlive=$alive | sentOk=$reportOkCount | sentFail=$reportFailCount | lastErr=${lastStderrLine.ifBlank { "none" }}"
     }
 
     fun stop() {
         val proc: Process?
         val out: BufferedOutputStream?
+        val outThread: Thread?
+        val errThread: Thread?
+        val waitThread: Thread?
         synchronized(lock) {
             proc = process
             out = outputStream
+            outThread = stdoutThread
+            errThread = stderrThread
+            waitThread = waiterThread
             process = null
             outputStream = null
+            stdoutThread = null
+            stderrThread = null
+            waiterThread = null
         }
 
         if (out != null) {
             try {
-                if (proc?.isAlive == true) {
+                if (proc != null && !hasExited.get() && isProcessAliveSafe(proc)) {
                     val zeroJson = "{\"id\":$DEVICE_ID,\"command\":\"report\",\"report\":[0,0,0,0]}\n"
                     out.write(zeroJson.toByteArray(StandardCharsets.UTF_8))
                     out.flush()
@@ -209,33 +271,47 @@ class HidShellMouseFallback {
 
         if (proc != null) {
             try {
-                Thread.sleep(60L)
+                waitThread?.join(250L)
             } catch (_: InterruptedException) {}
-            try {
-                if (proc.isAlive) {
+
+            if (!hasExited.get() && isProcessAliveSafe(proc)) {
+                try {
                     proc.destroy()
-                    try {
-                        Thread.sleep(60L)
-                    } catch (_: InterruptedException) {}
-                }
-            } catch (_: Throwable) {}
-            val exitCode = try {
-                if (!proc.isAlive) proc.exitValue() else -1
-            } catch (_: Throwable) {
-                -1
+                } catch (_: Throwable) {}
+                try {
+                    waitThread?.join(400L)
+                } catch (_: InterruptedException) {}
             }
-            Logger.log(
-                "HidShell",
-                "Proses /system/bin/hid ditutup | exitCode=$exitCode | stdout=${lastStdoutLine.ifBlank { "none" }} | stderr=${lastStderrLine.ifBlank { "none" }}"
-            )
+
+            val exitCode = if (exitCodeHolder.get() != Int.MIN_VALUE) {
+                exitCodeHolder.get()
+            } else {
+                try {
+                    proc.waitFor()
+                } catch (_: Throwable) {
+                    -1
+                }
+            }
+
+            try {
+                outThread?.join(200L)
+                errThread?.join(200L)
+            } catch (_: InterruptedException) {}
+
+            if (exitLogged.compareAndSet(false, true)) {
+                Logger.log(
+                    "HidShell",
+                    "Proses /system/bin/hid ditutup | exitCode=$exitCode | stdout=${formatLines(stdoutLines, lastStdoutLine)} | stderr=${formatLines(stderrLines, lastStderrLine)}"
+                )
+            }
         }
     }
 
-    private fun startStreamReaderThread(proc: Process, isError: Boolean) {
+    private fun startStreamReaderThread(proc: Process, isError: Boolean): Thread {
         val stream = if (isError) proc.errorStream else proc.inputStream
         val threadName = if (isError) "HidShellStderr" else "HidShellStdout"
         val label = if (isError) "STDERR" else "STDOUT"
-        Thread({
+        return Thread({
             try {
                 BufferedReader(InputStreamReader(stream, StandardCharsets.UTF_8)).use { reader ->
                     while (true) {
@@ -243,8 +319,10 @@ class HidShellMouseFallback {
                         val trimmed = line.trim()
                         if (trimmed.isNotEmpty()) {
                             if (isError) {
+                                stderrLines.add(trimmed)
                                 lastStderrLine = trimmed
                             } else {
+                                stdoutLines.add(trimmed)
                                 lastStdoutLine = trimmed
                             }
                             Logger.log("HidShell", "$label: $trimmed")
@@ -255,6 +333,84 @@ class HidShellMouseFallback {
         }, threadName).apply {
             isDaemon = true
             start()
+        }
+    }
+
+    private fun startExitWaiterThread(
+        proc: Process,
+        outThread: Thread,
+        errThread: Thread
+    ): Thread {
+        return Thread({
+            val code = try {
+                proc.waitFor()
+            } catch (_: Throwable) {
+                -1
+            }
+            exitCodeHolder.set(code)
+            hasExited.set(true)
+            try {
+                outThread.join(250L)
+                errThread.join(250L)
+            } catch (_: InterruptedException) {}
+            if (exitLogged.compareAndSet(false, true)) {
+                Logger.log(
+                    "HidShell",
+                    "Proses /system/bin/hid selesai | exitCode=$code | stdout=${formatLines(stdoutLines, lastStdoutLine)} | stderr=${formatLines(stderrLines, lastStderrLine)}"
+                )
+            }
+        }, "HidShellWaiter").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun logVirtualMouseInputDeviceCheck() {
+        try {
+            val ids = InputDevice.getDeviceIds()
+            var foundVirtual = false
+            val matches = mutableListOf<String>()
+            val allMouseDevices = mutableListOf<String>()
+            for (id in ids) {
+                val dev = InputDevice.getDevice(id) ?: continue
+                val name = dev.name ?: ""
+                val isTarget = name == DEVICE_NAME ||
+                    (dev.vendorId == VENDOR_ID && dev.productId == PRODUCT_ID)
+                val isMouse = (dev.sources and InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE
+                if (isTarget) {
+                    foundVirtual = true
+                    matches.add(
+                        "id=$id name=\"$name\" vid=0x${dev.vendorId.toString(16)} pid=0x${dev.productId.toString(16)} sources=0x${dev.sources.toString(16)}"
+                    )
+                } else if (isMouse) {
+                    allMouseDevices.add("id=$id name=\"$name\" vid=0x${dev.vendorId.toString(16)} pid=0x${dev.productId.toString(16)}")
+                }
+            }
+            Logger.log(
+                "HidShell",
+                "Cek InputDevice (/system/bin/hid): total=${ids.size} | mouseVirtualMuncul=$foundVirtual" +
+                    (if (matches.isNotEmpty()) " | cocok=[${matches.joinToString("; ")}]" else "") +
+                    (if (allMouseDevices.isNotEmpty()) " | mouseLain=[${allMouseDevices.joinToString("; ")}]" else "")
+            )
+        } catch (t: Throwable) {
+            Logger.log("HidShell", "Gagal cek InputDevice: ${t.javaClass.simpleName} - ${t.message}")
+        }
+    }
+
+    private fun isProcessAliveSafe(proc: Process): Boolean {
+        return try {
+            proc.isAlive
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun formatLines(lines: List<String>, fallback: String): String {
+        val snapshot = synchronized(lines) { lines.toList() }
+        return if (snapshot.isNotEmpty()) {
+            snapshot.joinToString(" | ")
+        } else {
+            fallback.ifBlank { "none" }
         }
     }
 }
