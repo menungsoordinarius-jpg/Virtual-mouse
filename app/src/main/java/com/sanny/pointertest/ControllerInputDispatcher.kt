@@ -3,6 +3,7 @@ package com.sanny.pointertest
 import android.content.ComponentName
 import android.content.Context
 import android.content.ServiceConnection
+import android.graphics.Rect
 import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
@@ -11,6 +12,7 @@ import android.view.InputDevice
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.Surface
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -18,6 +20,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -73,20 +76,65 @@ class ControllerInputDispatcher(private val appContext: Context) {
     private var mouseMoveLogCount = 0
 
     private val hidShellFallback = HidShellMouseFallback()
+    private var rawTouchShellReader: RawTouchShellReader? = null
+    private var pendingRawShellDx = 0
+    private var pendingRawShellDy = 0
+    private var rawShellFlushScheduled = false
+
+    private val rawTouchCallback = object : IRawTouchCallback.Stub() {
+        override fun onMouseClick(button: Int) {
+            dispatchRawTouchClick(button)
+        }
+
+        override fun onMouseDragLog(button: Int, started: Boolean, totalDx: Float, totalDy: Float) {
+            val btnLabel = if (button == MotionEvent.BUTTON_SECONDARY) "kanan" else "kiri"
+            if (started) {
+                Logger.log("Mouse", "UHID Mouse (/dev/input): drag $btnLabel mulai")
+            } else {
+                Logger.log("Mouse", "UHID Mouse (/dev/input): drag $btnLabel selesai (${totalDx.toInt()},${totalDy.toInt()})")
+            }
+        }
+
+        override fun onMouseWheel(vScroll: Float) {
+            sendMouseWheel(vScroll)
+        }
+
+        override fun onRawTouchStopped(reason: String?) {
+            ControllerStateController.setRawTouchMouseActive(false)
+            Logger.log(
+                "Controller",
+                "Pembaca /dev/input di UserService berhenti (${reason ?: "unknown"}); kembali memakai jalur sentuhan TouchZone."
+            )
+        }
+    }
 
     private var userServiceArgs: Shizuku.UserServiceArgs? = null
     private var serviceConnection: ServiceConnection? = null
     private var bindDeferred: CompletableDeferred<IControllerUhidService?>? = null
     private var fallbackScreenWidth = 1080
     private var fallbackScreenHeight = 2400
+    private var displayRotation = Surface.ROTATION_0
+
+    init {
+        startRawTouchConfigObserver()
+    }
 
     fun updateScreenSize(width: Int, height: Int) {
         fallbackScreenWidth = width.coerceAtLeast(1)
         fallbackScreenHeight = height.coerceAtLeast(1)
+        pushRawTouchConfigAsync()
+    }
+
+    fun updateDisplayGeometry(width: Int, height: Int, rotation: Int) {
+        fallbackScreenWidth = width.coerceAtLeast(1)
+        fallbackScreenHeight = height.coerceAtLeast(1)
+        displayRotation = rotation
+        pushRawTouchConfigAsync()
     }
 
     fun activateController() {
         ControllerConfigStore.ensureLoaded(appContext)
+        ClickModeSettings.read(appContext)
         synchronized(stateLock) {
             if (isControllerActive) return
             isControllerActive = true
@@ -97,6 +145,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
             resetMouseMotionStateLocked()
         }
         ControllerStateController.setUhidMouseActive(false)
+        ControllerStateController.setRawTouchMouseActive(false)
 
         if (!PointerModeController.isShizukuReady()) {
             ControllerStateController.setInputModeLabel("Aktif (Inject Cadangan)")
@@ -131,6 +180,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
                         "Controller",
                         "UserService gagal/timeout; mouse virtual aktif lewat cadangan /system/bin/hid (mode kamera relatif). Keyboard memakai cadangan injectInputEvent."
                     )
+                    startRawTouchForHidShellOnIo()
                     scope.launch(ioDispatcher) {
                         delay(350L)
                         if (isControllerActive) {
@@ -204,11 +254,13 @@ class ControllerInputDispatcher(private val appContext: Context) {
                     ControllerStateController.setInputModeLabel("Aktif (UHID + Mouse)")
                     Logger.log("Controller", "Perangkat keyboard & mouse virtual UHID aktif via Shizuku UserService (mode kamera relatif).")
                     syncPressedKeyboardStateLocked()
+                    startRawTouchForUserServiceOnIo(bound)
                 }
                 kbdOpened && useHidShellMouse -> {
                     ControllerStateController.setInputModeLabel("Aktif (UHID + HID Shell)")
                     Logger.log("Controller", "Perangkat keyboard UHID aktif; mouse virtual aktif via cadangan /system/bin/hid.")
                     syncPressedKeyboardStateLocked()
+                    startRawTouchForHidShellOnIo()
                 }
                 kbdOpened -> {
                     ControllerStateController.setInputModeLabel("Aktif (UHID)")
@@ -220,11 +272,13 @@ class ControllerInputDispatcher(private val appContext: Context) {
                     ControllerStateController.setInputModeLabel("Aktif (Mouse UHID)")
                     Logger.log("Controller", "Keyboard UHID gagal dibuka ($kbdErr); keyboard memakai cadangan injectInputEvent.")
                     Logger.log("Controller", "Perangkat mouse virtual UHID aktif via Shizuku UserService (mode kamera relatif).")
+                    startRawTouchForUserServiceOnIo(bound)
                 }
                 useHidShellMouse -> {
                     unbindUhidServiceInternalPreserveHidShell()
                     ControllerStateController.setInputModeLabel("Aktif (Mouse HID Shell)")
                     Logger.log("Controller", "Keyboard UHID gagal dibuka ($kbdErr); mouse virtual aktif via cadangan /system/bin/hid.")
+                    startRawTouchForHidShellOnIo()
                 }
                 else -> {
                     unbindUhidServiceInternal()
@@ -256,6 +310,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
             resetMouseMotionStateLocked()
         }
         ControllerStateController.setUhidMouseActive(false)
+        ControllerStateController.setRawTouchMouseActive(false)
         releaseAllPressed()
         scope.launch(ioDispatcher) {
             unbindUhidServiceInternal()
@@ -560,6 +615,9 @@ class ControllerInputDispatcher(private val appContext: Context) {
         pendingMoveDx = 0f
         pendingMoveDy = 0f
         moveFlushScheduled = false
+        pendingRawShellDx = 0
+        pendingRawShellDy = 0
+        rawShellFlushScheduled = false
         remainderX = 0f
         remainderY = 0f
         remainderWheel = 0f
@@ -752,13 +810,20 @@ class ControllerInputDispatcher(private val appContext: Context) {
         if (useUhidMouse) {
             val bit = buttonToHidMask(button)
             if (bit != 0) {
+                val ctrlMask: Int
                 val combinedMask: Int
                 synchronized(stateLock) {
                     if (!isControllerActive || !useUhidMouse) return
                     controllerMouseButtonsMask = controllerMouseButtonsMask or bit
+                    ctrlMask = controllerMouseButtonsMask
                     combinedMask = controllerMouseButtonsMask or touchZoneMouseButtonsMask
                 }
                 scope.launch(ioDispatcher) {
+                    if (!useHidShellMouse) {
+                        try {
+                            uhidService?.setControllerMouseButtonsMask(ctrlMask)
+                        } catch (_: Throwable) {}
+                    }
                     sendMouseReportOnIo(combinedMask, 0, 0, 0)
                 }
                 return
@@ -801,12 +866,19 @@ class ControllerInputDispatcher(private val appContext: Context) {
         if (useUhidMouse) {
             val bit = buttonToHidMask(button)
             if (bit != 0) {
+                val ctrlMask: Int
                 val combinedMask: Int
                 synchronized(stateLock) {
                     controllerMouseButtonsMask = controllerMouseButtonsMask and bit.inv()
+                    ctrlMask = controllerMouseButtonsMask
                     combinedMask = controllerMouseButtonsMask or touchZoneMouseButtonsMask
                 }
                 scope.launch(ioDispatcher) {
+                    if (!useHidShellMouse) {
+                        try {
+                            uhidService?.setControllerMouseButtonsMask(ctrlMask)
+                        } catch (_: Throwable) {}
+                    }
                     sendMouseReportOnIo(combinedMask, 0, 0, 0)
                 }
                 return
@@ -1028,6 +1100,9 @@ class ControllerInputDispatcher(private val appContext: Context) {
         uhidService = null
         if (service != null) {
             try {
+                service.stopRawTouchMouse()
+            } catch (_: Throwable) {}
+            try {
                 service.closeKeyboard()
             } catch (_: Throwable) {}
             try {
@@ -1049,6 +1124,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
     }
 
     private fun unbindUhidServiceInternal() {
+        stopRawTouchShellReaderOnIo()
         hidShellFallback.stop()
         val service = uhidService
         uhidService = null
@@ -1059,7 +1135,11 @@ class ControllerInputDispatcher(private val appContext: Context) {
             resetMouseMotionStateLocked()
         }
         ControllerStateController.setUhidMouseActive(false)
+        ControllerStateController.setRawTouchMouseActive(false)
         if (service != null) {
+            try {
+                service.stopRawTouchMouse()
+            } catch (_: Throwable) {}
             try {
                 service.closeKeyboard()
             } catch (_: Throwable) {}
@@ -1078,6 +1158,305 @@ class ControllerInputDispatcher(private val appContext: Context) {
             try {
                 Shizuku.unbindUserService(args, conn, true)
             } catch (_: Throwable) {}
+        }
+    }
+
+    private fun startRawTouchConfigObserver() {
+        scope.launch(ioDispatcher) {
+            merge(
+                KeyboardDetector.keyboardState,
+                ControllerStateController.controllerButtonRects,
+                ControllerStateController.isUhidMouseActive,
+                PointerServiceController.isServiceRunning,
+                PointerModeController.mode,
+                ControllerConfigStore.cameraSensitivity,
+                ClickModeSettings.clickMode
+            ).collect {
+                pushRawTouchConfigOnIo()
+            }
+        }
+    }
+
+    private fun pushRawTouchConfigAsync() {
+        scope.launch(ioDispatcher) {
+            pushRawTouchConfigOnIo()
+        }
+    }
+
+    private data class RawTouchSnapshotConfig(
+        val width: Int,
+        val height: Int,
+        val rotation: Int,
+        val sensitivity: Float,
+        val clickMode: ClickMode,
+        val routingActive: Boolean,
+        val excludedRects: List<Rect>,
+        val excludedFlat: IntArray
+    )
+
+    private fun buildRawTouchSnapshotConfig(): RawTouchSnapshotConfig {
+        val w = fallbackScreenWidth.coerceAtLeast(1)
+        val h = fallbackScreenHeight.coerceAtLeast(1)
+        val rot = displayRotation
+        val sens = ControllerConfigStore.cameraSensitivity.value
+        val clickMode = ClickModeSettings.clickMode.value
+        val routingActive = isControllerActive &&
+            useUhidMouse &&
+            PointerServiceController.isServiceRunning.value &&
+            PointerModeController.mode.value == PointerMode.MOUSE &&
+            !ControllerStateController.isEditMode.value
+
+        val rects = ArrayList<Rect>()
+        rects.addAll(ControllerStateController.controllerButtonRects.value)
+
+        val kb = KeyboardDetector.getSnapshot()
+        if (kb.visible && !kb.bounds.isEmpty && kb.bounds.height() >= PointerConfig.keyboardMinHeightPx) {
+            val isDocked = kb.bounds.bottom >= (h - PointerConfig.keyboardDockedBottomTolerancePx) &&
+                kb.bounds.width() >= (w * 0.9f)
+            if (isDocked) {
+                rects.add(Rect(0, kb.bounds.top.coerceIn(0, h), w, h))
+            } else {
+                val pad = PointerConfig.keyboardHolePaddingPx
+                rects.add(
+                    Rect(
+                        (kb.bounds.left - pad).coerceIn(0, w),
+                        (kb.bounds.top - pad).coerceIn(0, h),
+                        (kb.bounds.right + pad).coerceIn(0, w),
+                        (kb.bounds.bottom + pad).coerceIn(0, h)
+                    )
+                )
+            }
+        }
+
+        val flat = IntArray(rects.size * 4)
+        var idx = 0
+        for (r in rects) {
+            flat[idx++] = r.left
+            flat[idx++] = r.top
+            flat[idx++] = r.right
+            flat[idx++] = r.bottom
+        }
+
+        return RawTouchSnapshotConfig(
+            width = w,
+            height = h,
+            rotation = rot,
+            sensitivity = sens,
+            clickMode = clickMode,
+            routingActive = routingActive,
+            excludedRects = rects,
+            excludedFlat = flat
+        )
+    }
+
+    private fun pushRawTouchConfigOnIo() {
+        val cfg = buildRawTouchSnapshotConfig()
+        rawTouchShellReader?.updateConfig(
+            screenWidth = cfg.width,
+            screenHeight = cfg.height,
+            rotation = cfg.rotation,
+            sensitivity = cfg.sensitivity,
+            clickMode = cfg.clickMode,
+            routingActive = cfg.routingActive,
+            excludedRects = cfg.excludedRects
+        )
+        val service = uhidService
+        if (service != null && !useHidShellMouse) {
+            try {
+                service.updateTouchConfig(
+                    cfg.width,
+                    cfg.height,
+                    cfg.rotation,
+                    cfg.sensitivity,
+                    cfg.clickMode.ordinal,
+                    cfg.routingActive,
+                    cfg.excludedFlat
+                )
+            } catch (_: Throwable) {}
+        }
+    }
+
+    private fun startRawTouchForUserServiceOnIo(service: IControllerUhidService) {
+        stopRawTouchShellReaderOnIo()
+        val cfg = buildRawTouchSnapshotConfig()
+        try {
+            service.setControllerMouseButtonsMask(controllerMouseButtonsMask)
+            service.updateTouchConfig(
+                cfg.width,
+                cfg.height,
+                cfg.rotation,
+                cfg.sensitivity,
+                cfg.clickMode.ordinal,
+                cfg.routingActive,
+                cfg.excludedFlat
+            )
+            val started = service.startRawTouchMouse(rawTouchCallback)
+            val debugInfo = try {
+                service.rawTouchDebugInfo
+            } catch (t: Throwable) {
+                "err:${t.message}"
+            }
+            if (started) {
+                ControllerStateController.setRawTouchMouseActive(true)
+                Logger.log(
+                    "Controller",
+                    "Jalur geseran /dev/input aktif di ControllerUhidUserService | $debugInfo"
+                )
+            } else {
+                ControllerStateController.setRawTouchMouseActive(false)
+                Logger.log(
+                    "Controller",
+                    "Gagal membuka /dev/input di ControllerUhidUserService ($debugInfo); tetap memakai cara TouchZone sekarang."
+                )
+            }
+        } catch (t: Throwable) {
+            ControllerStateController.setRawTouchMouseActive(false)
+            Logger.log(
+                "Controller",
+                "Error memulai pembaca /dev/input di ControllerUhidUserService (${t.message}); tetap memakai cara TouchZone sekarang."
+            )
+        }
+    }
+
+    private fun startRawTouchForHidShellOnIo() {
+        stopRawTouchShellReaderOnIo()
+        val cfg = buildRawTouchSnapshotConfig()
+        val reader = RawTouchShellReader(
+            onRelativeMove = { dx, dy ->
+                enqueueRawShellMouseMove(dx, dy)
+            },
+            onMouseDragStart = { button ->
+                val bit = buttonToHidMask(button)
+                if (bit != 0) {
+                    val combinedMask: Int
+                    synchronized(stateLock) {
+                        if (!isControllerActive || !useUhidMouse) return@RawTouchShellReader
+                        touchZoneMouseButtonsMask = touchZoneMouseButtonsMask or bit
+                        combinedMask = controllerMouseButtonsMask or touchZoneMouseButtonsMask
+                    }
+                    scope.launch(ioDispatcher) {
+                        sendMouseReportOnIo(combinedMask, 0, 0, 0)
+                    }
+                    val btnLabel = if (button == MotionEvent.BUTTON_SECONDARY) "kanan" else "kiri"
+                    Logger.log("Mouse", "UHID Mouse (/dev/input): drag $btnLabel mulai")
+                }
+            },
+            onMouseDragEnd = { button, totalDx, totalDy, isCancel ->
+                val bit = buttonToHidMask(button)
+                if (bit != 0) {
+                    val combinedMask: Int
+                    synchronized(stateLock) {
+                        touchZoneMouseButtonsMask = touchZoneMouseButtonsMask and bit.inv()
+                        combinedMask = controllerMouseButtonsMask or touchZoneMouseButtonsMask
+                    }
+                    scope.launch(ioDispatcher) {
+                        sendMouseReportOnIo(combinedMask, 0, 0, 0)
+                    }
+                    val btnLabel = if (button == MotionEvent.BUTTON_SECONDARY) "kanan" else "kiri"
+                    Logger.log(
+                        "Mouse",
+                        "UHID Mouse (/dev/input): drag $btnLabel selesai (${totalDx.toInt()},${totalDy.toInt()})" +
+                            if (isCancel) " [CANCEL]" else ""
+                    )
+                }
+            },
+            onMouseClick = { button ->
+                dispatchRawTouchClick(button)
+            },
+            onMouseWheel = { vScroll ->
+                sendMouseWheel(vScroll)
+            },
+            onUnexpectedStop = { reason ->
+                ControllerStateController.setRawTouchMouseActive(false)
+                Logger.log(
+                    "Controller",
+                    "Pembaca /dev/input berhenti ($reason); kembali memakai cara TouchZone sekarang."
+                )
+            }
+        )
+        rawTouchShellReader = reader
+        val started = reader.start(
+            screenWidth = cfg.width,
+            screenHeight = cfg.height,
+            rotation = cfg.rotation,
+            sensitivity = cfg.sensitivity,
+            clickMode = cfg.clickMode,
+            routingActive = cfg.routingActive,
+            excludedRects = cfg.excludedRects
+        )
+        if (started) {
+            ControllerStateController.setRawTouchMouseActive(true)
+            Logger.log(
+                "Controller",
+                "Jalur geseran /dev/input aktif via Shizuku shell | ${reader.getStatusSummary()}"
+            )
+        } else {
+            rawTouchShellReader = null
+            ControllerStateController.setRawTouchMouseActive(false)
+            Logger.log(
+                "Controller",
+                "Gagal membuka /dev/input (${reader.getLastError()}); tetap memakai cara TouchZone sekarang."
+            )
+        }
+    }
+
+    private fun stopRawTouchShellReaderOnIo() {
+        val reader = rawTouchShellReader ?: return
+        rawTouchShellReader = null
+        reader.stop()
+    }
+
+    private fun enqueueRawShellMouseMove(dx: Int, dy: Int) {
+        if (dx == 0 && dy == 0) return
+        val shouldSchedule: Boolean
+        synchronized(stateLock) {
+            if (!isControllerActive || !useUhidMouse) return
+            pendingRawShellDx += dx
+            pendingRawShellDy += dy
+            shouldSchedule = !rawShellFlushScheduled
+            if (shouldSchedule) {
+                rawShellFlushScheduled = true
+            }
+        }
+        if (shouldSchedule) {
+            scope.launch(ioDispatcher) {
+                flushRawShellMouseMoveOnIo()
+            }
+        }
+    }
+
+    private fun flushRawShellMouseMoveOnIo() {
+        val stepX: Int
+        val stepY: Int
+        val buttonsMask: Int
+        synchronized(stateLock) {
+            rawShellFlushScheduled = false
+            if (!isControllerActive || !useUhidMouse) {
+                pendingRawShellDx = 0
+                pendingRawShellDy = 0
+                return
+            }
+            stepX = pendingRawShellDx
+            stepY = pendingRawShellDy
+            pendingRawShellDx = 0
+            pendingRawShellDy = 0
+            buttonsMask = controllerMouseButtonsMask or touchZoneMouseButtonsMask
+        }
+        if (stepX != 0 || stepY != 0) {
+            sendMouseReportOnIo(buttonsMask, stepX, stepY, 0)
+        }
+    }
+
+    private fun dispatchRawTouchClick(button: Int) {
+        if (!isControllerActive || !useUhidMouse) return
+        if (PointerService.triggerUhidMouseClickFromRawTouch(button)) {
+            return
+        }
+        scope.launch(ioDispatcher) {
+            if (sendTouchMouseButtonBlocking(button, true)) {
+                delay(32L)
+                sendTouchMouseButtonBlocking(button, false)
+            }
         }
     }
 

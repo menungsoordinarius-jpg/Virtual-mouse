@@ -102,6 +102,14 @@ class PointerService : Service() {
             )
             return true
         }
+
+        fun triggerUhidMouseClickFromRawTouch(button: Int): Boolean {
+            val svc = activeInstance ?: return false
+            if (svc.isServiceDestroyed) return false
+            if (!svc.isUhidMouseRoutingActive()) return false
+            svc.injectionChannel.trySend(GestureCommand.UhidMouseClick(button))
+            return true
+        }
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -1089,6 +1097,7 @@ class PointerService : Service() {
         }
 
         updateWindowLayouts()
+        ControllerService.updateTouchDisplayGeometry(screenWidth, screenHeight, lastRotation)
     }
 
     // ==========================================
@@ -1297,6 +1306,9 @@ class PointerService : Service() {
                     null
                 }
             }
+            isExternalRawTouchActiveProvider = {
+                isUhidMouseRoutingActive() && ControllerStateController.isRawTouchMouseActive.value
+            }
         }
         touchZoneView = view
 
@@ -1384,6 +1396,7 @@ class PointerService : Service() {
             view.onNormalGesturePerfEnd = null
             view.cancelDiagnosticsProvider = null
             view.cancelHoverRealtimeDiagProvider = null
+            view.isExternalRawTouchActiveProvider = null
             try {
                 wm?.removeView(view)
             } catch (_: Throwable) {}
@@ -3012,6 +3025,23 @@ class PointerService : Service() {
                     )
                 }
                 lastUseHardwareCursor = useHardwareCursor
+            }
+        }
+        serviceScope.launch {
+            combine(
+                ControllerStateController.isRawTouchMouseActive,
+                ControllerStateController.isUhidMouseActive,
+                PointerModeController.mode
+            ) { rawActive, uhidActive, mode ->
+                rawActive && uhidActive && mode == PointerMode.MOUSE
+            }.collect { rawRouting ->
+                if (rawRouting) {
+                    engine.cancelAll()
+                    isTouchActiveInZone = false
+                    if (zoneDisabledByMouseTouch) {
+                        handleMouseTouchZoneTouchable(true, "jalur /dev/input aktif")
+                    }
+                }
             }
         }
     }

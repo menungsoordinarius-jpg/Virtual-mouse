@@ -1,17 +1,25 @@
 package com.sanny.pointertest
 
 import android.content.Context
+import android.graphics.Rect
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
+import android.system.StructPollfd
+import android.view.MotionEvent
+import android.view.Surface
 import androidx.annotation.Keep
+import java.io.BufferedReader
 import java.io.FileDescriptor
+import java.io.InputStreamReader
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Shizuku UserService untuk membuat perangkat keyboard & mouse virtual UHID (/dev/uhid).
- * Berjalan di proses Shizuku sehingga dapat mengakses /dev/uhid jika diizinkan sistem.
+ * Shizuku UserService untuk membuat perangkat keyboard & mouse virtual UHID (/dev/uhid),
+ * sekaligus membaca event touchscreen langsung dari /dev/input/event* untuk mouse UHID.
  */
 @Keep
 class ControllerUhidUserService : IControllerUhidService.Stub {
@@ -96,6 +104,10 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
         )
     }
 
+    private val keyboardLock = Any()
+    private val mouseLock = Any()
+    private val rawTouchLock = Any()
+
     private var keyboardFd: FileDescriptor? = null
     private var mouseFd: FileDescriptor? = null
 
@@ -128,179 +140,571 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
 
     private val mouseSeenEvents = ArrayList<String>()
 
-    @Synchronized
+    // State pembaca /dev/input/event* untuk mouse UHID
+    @Volatile
+    private var controllerButtonsMask: Int = 0
+
+    @Volatile
+    private var touchRawButtonsMask: Int = 0
+
+    @Volatile
+    private var rawTouchErrorMessage: String = ""
+
+    @Volatile
+    private var rawTouchActiveDeviceSummary: String = ""
+
+    private var rawTouchEventFd: FileDescriptor? = null
+    private var rawTouchWakeReadFd: FileDescriptor? = null
+    private var rawTouchWakeWriteFd: FileDescriptor? = null
+    private var rawTouchThread: Thread? = null
+    private var rawTouchProcessor: RawTouchGestureProcessor? = null
+    private var rawTouchCallback: IRawTouchCallback? = null
+    private var rawTouchStopFlag: AtomicBoolean? = null
+    private var rawTouchWheelRemainder: Float = 0f
+
+    private var cachedScreenWidth = 1080
+    private var cachedScreenHeight = 2400
+    private var cachedRotation = Surface.ROTATION_0
+    private var cachedSensitivity = 1.0f
+    private var cachedClickMode = ClickMode.SEIMBANG
+    private var cachedRoutingActive = false
+    private var cachedExcludedRects: List<Rect> = emptyList()
+
     override fun openKeyboard(): Boolean {
-        closeKeyboardInternal()
-        lastErrorMessage = ""
+        synchronized(keyboardLock) {
+            closeKeyboardInternal()
+            lastErrorMessage = ""
 
-        val fd = openUhidFd() ?: return false
-        keyboardFd = fd
+            val fd = openUhidFd() ?: return false
+            keyboardFd = fd
 
-        val ok = sendCreate2(
-            fd = fd,
-            buf = eventBytes,
-            bb = eventBuffer,
-            name = "PointerTest Controller Keyboard",
-            phys = "uhid/pointertest/controller",
-            uniq = "pt_ctrl_kbd_1",
-            product = 0x5678,
-            descriptor = KEYBOARD_REPORT_DESCRIPTOR
-        )
-        if (!ok) {
+            val ok = sendCreate2(
+                fd = fd,
+                buf = eventBytes,
+                bb = eventBuffer,
+                name = "PointerTest Controller Keyboard",
+                phys = "uhid/pointertest/controller",
+                uniq = "pt_ctrl_kbd_1",
+                product = 0x5678,
+                descriptor = KEYBOARD_REPORT_DESCRIPTOR
+            )
+            if (!ok) {
+                closeKeyboardInternal()
+            }
+            return ok
+        }
+    }
+
+    override fun sendKeyReport(modifierMask: Int, keyCodes: ByteArray?): Boolean {
+        synchronized(keyboardLock) {
+            val fd = keyboardFd
+            if (fd == null || !fd.valid()) {
+                lastErrorMessage = "Perangkat UHID keyboard belum terbuka"
+                return false
+            }
+
+            return try {
+                drainIncomingEvents(fd)
+
+                eventBytes.fill(0)
+                eventBuffer.clear()
+                eventBuffer.putInt(UHID_INPUT2)
+                eventBuffer.putShort(8.toShort())
+                eventBuffer.put((modifierMask and 0xFF).toByte())
+                eventBuffer.put(0.toByte()) // reserved
+                if (keyCodes != null) {
+                    val count = keyCodes.size.coerceAtMost(6)
+                    for (i in 0 until count) {
+                        eventBuffer.put(keyCodes[i])
+                    }
+                }
+
+                writeFullEvent(fd, eventBytes)
+                true
+            } catch (e: ErrnoException) {
+                lastErrorMessage = "Gagal UHID_INPUT2 keyboard: errno=${e.errno} (${e.message})"
+                false
+            } catch (t: Throwable) {
+                lastErrorMessage = "Gagal UHID_INPUT2 keyboard: ${t.javaClass.simpleName} - ${t.message}"
+                false
+            }
+        }
+    }
+
+    override fun closeKeyboard() {
+        synchronized(keyboardLock) {
             closeKeyboardInternal()
         }
-        return ok
     }
 
-    @Synchronized
-    override fun sendKeyReport(modifierMask: Int, keyCodes: ByteArray?): Boolean {
-        val fd = keyboardFd
-        if (fd == null || !fd.valid()) {
-            lastErrorMessage = "Perangkat UHID keyboard belum terbuka"
-            return false
-        }
-
-        return try {
-            drainIncomingEvents(fd)
-
-            eventBytes.fill(0)
-            eventBuffer.clear()
-            eventBuffer.putInt(UHID_INPUT2)
-            eventBuffer.putShort(8.toShort())
-            eventBuffer.put((modifierMask and 0xFF).toByte())
-            eventBuffer.put(0.toByte()) // reserved
-            if (keyCodes != null) {
-                val count = keyCodes.size.coerceAtMost(6)
-                for (i in 0 until count) {
-                    eventBuffer.put(keyCodes[i])
-                }
-            }
-
-            writeFullEvent(fd, eventBytes)
-            true
-        } catch (e: ErrnoException) {
-            lastErrorMessage = "Gagal UHID_INPUT2 keyboard: errno=${e.errno} (${e.message})"
-            false
-        } catch (t: Throwable) {
-            lastErrorMessage = "Gagal UHID_INPUT2 keyboard: ${t.javaClass.simpleName} - ${t.message}"
-            false
-        }
-    }
-
-    @Synchronized
-    override fun closeKeyboard() {
-        closeKeyboardInternal()
-    }
-
-    @Synchronized
     override fun openMouse(): Boolean {
-        closeMouseInternal()
-        lastErrorMessage = ""
-        mouseStartSeen = false
-        mouseOpenSeen = false
-        mouseFdOpened = false
-        mouseDeviceCreated = false
-        mouseReportOkCount = 0L
-        mouseReportFailCount = 0L
-        mouseSeenEvents.clear()
+        synchronized(mouseLock) {
+            closeMouseInternal()
+            lastErrorMessage = ""
+            mouseStartSeen = false
+            mouseOpenSeen = false
+            mouseFdOpened = false
+            mouseDeviceCreated = false
+            mouseReportOkCount = 0L
+            mouseReportFailCount = 0L
+            mouseSeenEvents.clear()
+            controllerButtonsMask = 0
+            touchRawButtonsMask = 0
 
-        val fd = openUhidFd() ?: return false
-        mouseFdOpened = true
-        mouseFd = fd
+            val fd = openUhidFd() ?: return false
+            mouseFdOpened = true
+            mouseFd = fd
 
-        val ok = sendCreate2(
-            fd = fd,
-            buf = mouseEventBytes,
-            bb = mouseEventBuffer,
-            name = "PointerTest Controller Mouse",
-            phys = "uhid/pointertest/mouse",
-            uniq = "pt_ctrl_mouse_1",
-            product = 0x5679,
-            descriptor = MOUSE_REPORT_DESCRIPTOR,
-            isMouse = true
-        )
-        mouseDeviceCreated = ok
-        if (!ok) {
+            val ok = sendCreate2(
+                fd = fd,
+                buf = mouseEventBytes,
+                bb = mouseEventBuffer,
+                name = "PointerTest Controller Mouse",
+                phys = "uhid/pointertest/mouse",
+                uniq = "pt_ctrl_mouse_1",
+                product = 0x5679,
+                descriptor = MOUSE_REPORT_DESCRIPTOR,
+                isMouse = true
+            )
+            mouseDeviceCreated = ok
+            if (!ok) {
+                closeMouseInternal()
+            }
+            return ok
+        }
+    }
+
+    override fun sendMouseReport(buttonsMask: Int, dx: Int, dy: Int, wheel: Int): Boolean {
+        return sendMouseReportInternal(buttonsMask or touchRawButtonsMask, dx, dy, wheel)
+    }
+
+    override fun closeMouse() {
+        stopRawTouchMouse()
+        synchronized(mouseLock) {
             closeMouseInternal()
         }
-        return ok
     }
 
-    @Synchronized
-    override fun sendMouseReport(buttonsMask: Int, dx: Int, dy: Int, wheel: Int): Boolean {
-        val fd = mouseFd
-        if (fd == null || !fd.valid()) {
-            lastErrorMessage = "Perangkat UHID mouse belum terbuka"
-            mouseReportFailCount++
+    override fun getMouseDebugInfo(): String {
+        synchronized(mouseLock) {
+            val fd = mouseFd
+            val fdValid = fd != null && fd.valid()
+            if (fdValid && fd != null) {
+                drainIncomingEvents(fd, isMouse = true)
+            }
+            val eventsLabel = if (mouseSeenEvents.isEmpty()) "none" else mouseSeenEvents.joinToString(",")
+            return "fdOpened=$mouseFdOpened | mouseCreated=$mouseDeviceCreated | fdValid=$fdValid | " +
+                "start=$mouseStartSeen | open=$mouseOpenSeen | events=[$eventsLabel] | " +
+                "sentOk=$mouseReportOkCount | sentFail=$mouseReportFailCount | " +
+                "lastErr=${lastErrorMessage.ifBlank { "none" }}"
+        }
+    }
+
+    override fun startRawTouchMouse(callback: IRawTouchCallback?): Boolean {
+        stopRawTouchMouse()
+
+        val (geteventOutput, geteventErr) = runGeteventProbe()
+        if (geteventOutput == null) {
+            rawTouchErrorMessage = geteventErr
             return false
         }
 
-        return try {
-            drainIncomingEvents(fd, isMouse = true)
+        val (deviceInfo, diag) = TouchInputDeviceDiscovery.parseGeteventOutput(geteventOutput)
+        if (deviceInfo == null) {
+            rawTouchErrorMessage = diag
+            return false
+        }
 
-            var remX = dx
-            var remY = dy
-            var remWheel = wheel
-            var first = true
-
-            while (first || remX != 0 || remY != 0 || remWheel != 0) {
-                first = false
-                val stepX = remX.coerceIn(-127, 127)
-                val stepY = remY.coerceIn(-127, 127)
-                val stepWheel = remWheel.coerceIn(-127, 127)
-                remX -= stepX
-                remY -= stepY
-                remWheel -= stepWheel
-
-                mouseEventBytes.fill(0)
-                mouseEventBuffer.clear()
-                mouseEventBuffer.putInt(UHID_INPUT2)
-                mouseEventBuffer.putShort(4.toShort())
-                mouseEventBuffer.put((buttonsMask and 0x07).toByte())
-                mouseEventBuffer.put(stepX.toByte())
-                mouseEventBuffer.put(stepY.toByte())
-                mouseEventBuffer.put(stepWheel.toByte())
-
-                writeFullEvent(fd, mouseEventBytes)
-            }
-            mouseReportOkCount++
-            true
+        val eventFd: FileDescriptor = try {
+            Os.open(deviceInfo.path, OsConstants.O_RDONLY or OsConstants.O_NONBLOCK, 0)
         } catch (e: ErrnoException) {
-            lastErrorMessage = "Gagal UHID_INPUT2 mouse: errno=${e.errno} (${e.message})"
-            mouseReportFailCount++
-            false
+            rawTouchErrorMessage = "Gagal buka ${deviceInfo.path}: errno=${e.errno} (${e.message})"
+            return false
         } catch (t: Throwable) {
-            lastErrorMessage = "Gagal UHID_INPUT2 mouse: ${t.javaClass.simpleName} - ${t.message}"
-            mouseReportFailCount++
-            false
+            rawTouchErrorMessage = "Gagal buka ${deviceInfo.path}: ${t.javaClass.simpleName} - ${t.message}"
+            return false
+        }
+
+        val wakePipe = try {
+            Os.pipe()
+        } catch (t: Throwable) {
+            try { Os.close(eventFd) } catch (_: Throwable) {}
+            rawTouchErrorMessage = "Gagal membuat pipe wake untuk ${deviceInfo.path}: ${t.message}"
+            return false
+        }
+
+        val stopFlag = AtomicBoolean(false)
+        val processor = RawTouchGestureProcessor(
+            deviceInfo = deviceInfo,
+            is64Bit = android.os.Process.is64Bit(),
+            onRelativeMove = { dx, dy ->
+                val mask = controllerButtonsMask or touchRawButtonsMask
+                sendMouseReportInternal(mask, dx, dy, 0)
+            },
+            onMouseDragStart = { button ->
+                val bit = buttonToHidMask(button)
+                if (bit != 0) {
+                    touchRawButtonsMask = touchRawButtonsMask or bit
+                    sendMouseReportInternal(controllerButtonsMask or touchRawButtonsMask, 0, 0, 0)
+                }
+                try {
+                    rawTouchCallback?.onMouseDragLog(button, true, 0f, 0f)
+                } catch (_: Throwable) {}
+            },
+            onMouseDragEnd = { button, totalDx, totalDy, _ ->
+                val bit = buttonToHidMask(button)
+                if (bit != 0) {
+                    touchRawButtonsMask = touchRawButtonsMask and bit.inv()
+                    sendMouseReportInternal(controllerButtonsMask or touchRawButtonsMask, 0, 0, 0)
+                }
+                try {
+                    rawTouchCallback?.onMouseDragLog(button, false, totalDx, totalDy)
+                } catch (_: Throwable) {}
+            },
+            onMouseClick = { button ->
+                val cb = rawTouchCallback
+                if (cb != null) {
+                    try {
+                        cb.onMouseClick(button)
+                    } catch (_: Throwable) {}
+                } else {
+                    val bit = buttonToHidMask(button)
+                    if (bit != 0) {
+                        touchRawButtonsMask = touchRawButtonsMask or bit
+                        sendMouseReportInternal(controllerButtonsMask or touchRawButtonsMask, 0, 0, 0)
+                        try { Thread.sleep(32L) } catch (_: InterruptedException) {}
+                        touchRawButtonsMask = touchRawButtonsMask and bit.inv()
+                        sendMouseReportInternal(controllerButtonsMask or touchRawButtonsMask, 0, 0, 0)
+                    }
+                }
+            },
+            onMouseWheel = { vScroll ->
+                val total = rawTouchWheelRemainder + vScroll
+                val step = total.toInt()
+                rawTouchWheelRemainder = total - step
+                if (step != 0) {
+                    sendMouseReportInternal(controllerButtonsMask or touchRawButtonsMask, 0, 0, step)
+                }
+            }
+        )
+
+        synchronized(rawTouchLock) {
+            rawTouchCallback = callback
+            rawTouchEventFd = eventFd
+            rawTouchWakeReadFd = wakePipe[0]
+            rawTouchWakeWriteFd = wakePipe[1]
+            rawTouchStopFlag = stopFlag
+            rawTouchProcessor = processor
+            rawTouchActiveDeviceSummary = deviceInfo.summary
+            rawTouchErrorMessage = ""
+            rawTouchWheelRemainder = 0f
+
+            processor.updateConfig(
+                screenWidth = cachedScreenWidth,
+                screenHeight = cachedScreenHeight,
+                rotation = cachedRotation,
+                sensitivity = cachedSensitivity,
+                clickMode = cachedClickMode,
+                routingActive = cachedRoutingActive,
+                excludedRects = cachedExcludedRects
+            )
+        }
+
+        val readerThread = Thread({
+            runRawTouchReadLoop(eventFd, wakePipe[0], stopFlag, processor, deviceInfo.path)
+        }, "UhidRawTouchReader").apply {
+            isDaemon = true
+            start()
+        }
+
+        synchronized(rawTouchLock) {
+            rawTouchThread = readerThread
+        }
+        return true
+    }
+
+    override fun stopRawTouchMouse() {
+        val thread: Thread?
+        val proc: RawTouchGestureProcessor?
+        val evFd: FileDescriptor?
+        val wRead: FileDescriptor?
+        val wWrite: FileDescriptor?
+        val flag: AtomicBoolean?
+
+        synchronized(rawTouchLock) {
+            thread = rawTouchThread
+            proc = rawTouchProcessor
+            evFd = rawTouchEventFd
+            wRead = rawTouchWakeReadFd
+            wWrite = rawTouchWakeWriteFd
+            flag = rawTouchStopFlag
+            rawTouchThread = null
+            rawTouchProcessor = null
+            rawTouchEventFd = null
+            rawTouchWakeReadFd = null
+            rawTouchWakeWriteFd = null
+            rawTouchStopFlag = null
+            rawTouchCallback = null
+            rawTouchActiveDeviceSummary = ""
+            rawTouchWheelRemainder = 0f
+        }
+
+        flag?.set(true)
+        if (wWrite != null && wWrite.valid()) {
+            try {
+                Os.write(wWrite, byteArrayOf(1), 0, 1)
+            } catch (_: Throwable) {}
+        }
+        try {
+            thread?.join(350L)
+        } catch (_: InterruptedException) {}
+
+        proc?.shutdown()
+        if (touchRawButtonsMask != 0) {
+            touchRawButtonsMask = 0
+            sendMouseReportInternal(controllerButtonsMask, 0, 0, 0)
+        }
+
+        if (evFd != null && evFd.valid()) {
+            try { Os.close(evFd) } catch (_: Throwable) {}
+        }
+        if (wRead != null && wRead.valid()) {
+            try { Os.close(wRead) } catch (_: Throwable) {}
+        }
+        if (wWrite != null && wWrite.valid()) {
+            try { Os.close(wWrite) } catch (_: Throwable) {}
         }
     }
 
-    @Synchronized
-    override fun closeMouse() {
-        closeMouseInternal()
+    override fun updateTouchConfig(
+        screenWidth: Int,
+        screenHeight: Int,
+        rotation: Int,
+        sensitivity: Float,
+        clickModeOrdinal: Int,
+        routingActive: Boolean,
+        excludedRectsFlat: IntArray?
+    ) {
+        val mode = if (clickModeOrdinal == ClickMode.CEPAT.ordinal) ClickMode.CEPAT else ClickMode.SEIMBANG
+        val rects = ArrayList<Rect>()
+        if (excludedRectsFlat != null && excludedRectsFlat.size >= 4) {
+            var i = 0
+            while (i + 3 < excludedRectsFlat.size) {
+                rects.add(
+                    Rect(
+                        excludedRectsFlat[i],
+                        excludedRectsFlat[i + 1],
+                        excludedRectsFlat[i + 2],
+                        excludedRectsFlat[i + 3]
+                    )
+                )
+                i += 4
+            }
+        }
+
+        val proc: RawTouchGestureProcessor?
+        synchronized(rawTouchLock) {
+            cachedScreenWidth = screenWidth.coerceAtLeast(1)
+            cachedScreenHeight = screenHeight.coerceAtLeast(1)
+            cachedRotation = rotation
+            cachedSensitivity = sensitivity
+            cachedClickMode = mode
+            cachedRoutingActive = routingActive
+            cachedExcludedRects = rects
+            proc = rawTouchProcessor
+        }
+
+        proc?.updateConfig(
+            screenWidth = screenWidth,
+            screenHeight = screenHeight,
+            rotation = rotation,
+            sensitivity = sensitivity,
+            clickMode = mode,
+            routingActive = routingActive,
+            excludedRects = rects
+        )
     }
 
-    @Synchronized
-    override fun getMouseDebugInfo(): String {
-        val fd = mouseFd
-        val fdValid = fd != null && fd.valid()
-        if (fdValid && fd != null) {
-            drainIncomingEvents(fd, isMouse = true)
-        }
-        val eventsLabel = if (mouseSeenEvents.isEmpty()) "none" else mouseSeenEvents.joinToString(",")
-        return "fdOpened=$mouseFdOpened | mouseCreated=$mouseDeviceCreated | fdValid=$fdValid | " +
-            "start=$mouseStartSeen | open=$mouseOpenSeen | events=[$eventsLabel] | " +
-            "sentOk=$mouseReportOkCount | sentFail=$mouseReportFailCount | " +
-            "lastErr=${lastErrorMessage.ifBlank { "none" }}"
+    override fun setControllerMouseButtonsMask(mask: Int) {
+        controllerButtonsMask = mask and 0x07
+    }
+
+    override fun getRawTouchDebugInfo(): String {
+        val proc = synchronized(rawTouchLock) { rawTouchProcessor }
+        val dev = rawTouchActiveDeviceSummary.ifBlank { "none" }
+        val err = rawTouchErrorMessage.ifBlank { "none" }
+        return "rawActive=${proc != null} | dev=$dev | packets=${proc?.totalPackets ?: 0L} | " +
+            "moves=${proc?.totalMoveDispatched ?: 0L} | err=$err"
     }
 
     override fun getLastError(): String = lastErrorMessage
 
     override fun destroy() {
+        stopRawTouchMouse()
         closeKeyboard()
-        closeMouse()
+        synchronized(mouseLock) {
+            closeMouseInternal()
+        }
         System.exit(0)
+    }
+
+    private fun runRawTouchReadLoop(
+        eventFd: FileDescriptor,
+        wakeReadFd: FileDescriptor,
+        stopFlag: AtomicBoolean,
+        processor: RawTouchGestureProcessor,
+        devicePath: String
+    ) {
+        val buf = ByteArray(4096)
+        val pfdEvent = StructPollfd().apply {
+            fd = eventFd
+            events = OsConstants.POLLIN.toShort()
+        }
+        val pfdWake = StructPollfd().apply {
+            fd = wakeReadFd
+            events = OsConstants.POLLIN.toShort()
+        }
+        val pollFds = arrayOf(pfdEvent, pfdWake)
+        var stopReason: String? = null
+
+        try {
+            while (!stopFlag.get()) {
+                pfdEvent.revents = 0
+                pfdWake.revents = 0
+                val ready = try {
+                    Os.poll(pollFds, -1)
+                } catch (e: ErrnoException) {
+                    if (e.errno == OsConstants.EINTR) continue
+                    stopReason = "poll $devicePath gagal: errno=${e.errno} (${e.message})"
+                    break
+                }
+                if (ready <= 0) continue
+                if (stopFlag.get() || (pfdWake.revents.toInt() and OsConstants.POLLIN) != 0) {
+                    break
+                }
+                val rev = pfdEvent.revents.toInt()
+                if ((rev and (OsConstants.POLLERR or OsConstants.POLLHUP or OsConstants.POLLNVAL)) != 0) {
+                    stopReason = "Perangkat $devicePath terputus (revents=0x${Integer.toHexString(rev)})"
+                    break
+                }
+                if ((rev and OsConstants.POLLIN) != 0) {
+                    while (!stopFlag.get()) {
+                        val n = try {
+                            Os.read(eventFd, buf, 0, buf.size)
+                        } catch (e: ErrnoException) {
+                            if (e.errno == OsConstants.EAGAIN) break
+                            if (e.errno == OsConstants.EINTR) continue
+                            stopReason = "read $devicePath gagal: errno=${e.errno} (${e.message})"
+                            break
+                        }
+                        if (n <= 0) {
+                            stopReason = "EOF membaca $devicePath"
+                            break
+                        }
+                        processor.feedBytes(buf, n)
+                    }
+                    if (stopReason != null) break
+                }
+            }
+        } catch (t: Throwable) {
+            if (!stopFlag.get()) {
+                stopReason = "Loop baca $devicePath error: ${t.javaClass.simpleName} - ${t.message}"
+            }
+        }
+
+        if (!stopFlag.get() && stopReason != null) {
+            rawTouchErrorMessage = stopReason
+            try {
+                rawTouchCallback?.onRawTouchStopped(stopReason)
+            } catch (_: Throwable) {}
+        }
+    }
+
+    private fun runGeteventProbe(): Pair<String?, String> {
+        val candidates = arrayOf("/system/bin/getevent", "getevent")
+        var lastErr = "getevent tidak tersedia"
+        for (bin in candidates) {
+            try {
+                val proc = ProcessBuilder(bin, "-p").redirectErrorStream(true).start()
+                val sb = StringBuilder()
+                BufferedReader(InputStreamReader(proc.inputStream, StandardCharsets.UTF_8)).use { reader ->
+                    var line = reader.readLine()
+                    while (line != null) {
+                        sb.append(line).append('\n')
+                        line = reader.readLine()
+                    }
+                }
+                val code = proc.waitFor()
+                val out = sb.toString()
+                if (out.isNotBlank()) {
+                    return Pair(out, "")
+                }
+                lastErr = "$bin -p kosong (exit=$code)"
+            } catch (t: Throwable) {
+                lastErr = "$bin -p gagal: ${t.javaClass.simpleName} - ${t.message}"
+            }
+        }
+        return Pair(null, lastErr)
+    }
+
+    private fun sendMouseReportInternal(buttonsMask: Int, dx: Int, dy: Int, wheel: Int): Boolean {
+        synchronized(mouseLock) {
+            val fd = mouseFd
+            if (fd == null || !fd.valid()) {
+                lastErrorMessage = "Perangkat UHID mouse belum terbuka"
+                mouseReportFailCount++
+                return false
+            }
+
+            return try {
+                drainIncomingEvents(fd, isMouse = true)
+
+                var remX = dx
+                var remY = dy
+                var remWheel = wheel
+                var first = true
+
+                while (first || remX != 0 || remY != 0 || remWheel != 0) {
+                    first = false
+                    val stepX = remX.coerceIn(-127, 127)
+                    val stepY = remY.coerceIn(-127, 127)
+                    val stepWheel = remWheel.coerceIn(-127, 127)
+                    remX -= stepX
+                    remY -= stepY
+                    remWheel -= stepWheel
+
+                    mouseEventBytes.fill(0)
+                    mouseEventBuffer.clear()
+                    mouseEventBuffer.putInt(UHID_INPUT2)
+                    mouseEventBuffer.putShort(4.toShort())
+                    mouseEventBuffer.put((buttonsMask and 0x07).toByte())
+                    mouseEventBuffer.put(stepX.toByte())
+                    mouseEventBuffer.put(stepY.toByte())
+                    mouseEventBuffer.put(stepWheel.toByte())
+
+                    writeFullEvent(fd, mouseEventBytes)
+                }
+                mouseReportOkCount++
+                true
+            } catch (e: ErrnoException) {
+                lastErrorMessage = "Gagal UHID_INPUT2 mouse: errno=${e.errno} (${e.message})"
+                mouseReportFailCount++
+                false
+            } catch (t: Throwable) {
+                lastErrorMessage = "Gagal UHID_INPUT2 mouse: ${t.javaClass.simpleName} - ${t.message}"
+                mouseReportFailCount++
+                false
+            }
+        }
+    }
+
+    private fun buttonToHidMask(button: Int): Int {
+        return when (button) {
+            MotionEvent.BUTTON_PRIMARY -> 0x01
+            MotionEvent.BUTTON_SECONDARY -> 0x02
+            MotionEvent.BUTTON_TERTIARY -> 0x04
+            else -> 0
+        }
     }
 
     private fun openUhidFd(): FileDescriptor? {

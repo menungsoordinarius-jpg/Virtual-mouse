@@ -2,6 +2,7 @@ package com.sanny.pointertest
 
 import android.content.Context
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.os.Build
 import android.view.Gravity
 import android.view.KeyEvent
@@ -68,6 +69,7 @@ class ControllerOverlayManager(
         closeConfigPanel()
         removeToolbar()
         removeAllButtonViews()
+        ControllerStateController.setControllerButtonRects(emptyList())
     }
 
     fun reattachOverlaysToFront() {
@@ -193,6 +195,20 @@ class ControllerOverlayManager(
         }
 
         toolbarSelectionUpdater?.invoke(selectedButtonId != null)
+        publishButtonRects()
+    }
+
+    private fun publishButtonRects() {
+        if (!isShown || isEditMode) {
+            ControllerStateController.setControllerButtonRects(emptyList())
+            return
+        }
+        val rects = ArrayList<Rect>(attachedButtons.size)
+        for (attached in attachedButtons.values) {
+            val lp = attached.lp
+            rects.add(Rect(lp.x, lp.y, lp.x + lp.width, lp.y + lp.height))
+        }
+        ControllerStateController.setControllerButtonRects(rects)
     }
 
     private fun createButtonView(

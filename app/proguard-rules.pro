@@ -27,4 +27,10 @@
 }
 -keep class com.sanny.pointertest.IControllerUhidService { *; }
 -keep class com.sanny.pointertest.IControllerUhidService$** { *; }
+-keep class com.sanny.pointertest.IRawTouchCallback { *; }
+-keep class com.sanny.pointertest.IRawTouchCallback$** { *; }
+-keep class com.sanny.pointertest.TouchInputDeviceDiscovery { *; }
+-keep class com.sanny.pointertest.TouchInputDeviceInfo { *; }
+-keep class com.sanny.pointertest.RawTouchGestureProcessor { *; }
+-keep class com.sanny.pointertest.RawTouchGestureProcessor$** { *; }
 -keep class rikka.shizuku.Shizuku { *; }

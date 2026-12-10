@@ -1,6 +1,7 @@
 package com.sanny.pointertest
 
 import android.content.Context
+import android.graphics.Rect
 import android.view.KeyEvent
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -17,6 +18,12 @@ object ControllerStateController {
     private val _isUhidMouseActive = MutableStateFlow(false)
     val isUhidMouseActive: StateFlow<Boolean> = _isUhidMouseActive.asStateFlow()
 
+    private val _isRawTouchMouseActive = MutableStateFlow(false)
+    val isRawTouchMouseActive: StateFlow<Boolean> = _isRawTouchMouseActive.asStateFlow()
+
+    private val _controllerButtonRects = MutableStateFlow<List<Rect>>(emptyList())
+    val controllerButtonRects: StateFlow<List<Rect>> = _controllerButtonRects.asStateFlow()
+
     private val _inputModeLabel = MutableStateFlow("Mati")
     val inputModeLabel: StateFlow<String> = _inputModeLabel.asStateFlow()
 
@@ -24,6 +31,8 @@ object ControllerStateController {
         _isControllerOn.value = on
         if (!on) {
             _isUhidMouseActive.value = false
+            _isRawTouchMouseActive.value = false
+            _controllerButtonRects.value = emptyList()
             if (!_isEditMode.value) {
                 _inputModeLabel.value = "Mati"
             }
@@ -34,6 +43,7 @@ object ControllerStateController {
         _isEditMode.value = editing
         if (editing) {
             _isUhidMouseActive.value = false
+            _isRawTouchMouseActive.value = false
         } else if (!_isControllerOn.value) {
             _inputModeLabel.value = "Mati"
         }
@@ -41,6 +51,17 @@ object ControllerStateController {
 
     fun setUhidMouseActive(active: Boolean) {
         _isUhidMouseActive.value = active
+        if (!active) {
+            _isRawTouchMouseActive.value = false
+        }
+    }
+
+    fun setRawTouchMouseActive(active: Boolean) {
+        _isRawTouchMouseActive.value = active
+    }
+
+    fun setControllerButtonRects(rects: List<Rect>) {
+        _controllerButtonRects.value = rects.map { Rect(it) }
     }
 
     fun setInputModeLabel(label: String) {

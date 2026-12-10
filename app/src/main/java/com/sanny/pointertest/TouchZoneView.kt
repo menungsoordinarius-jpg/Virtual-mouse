@@ -53,6 +53,7 @@ class TouchZoneView(
     var onNormalGesturePerfEnd: (() -> Unit)? = null
     var cancelDiagnosticsProvider: ((Long) -> String)? = null
     var cancelHoverRealtimeDiagProvider: ((Long) -> String?)? = null
+    var isExternalRawTouchActiveProvider: (() -> Boolean)? = null
 
     private var holePointerX: Float = engine.pointerX
     private var holePointerY: Float = engine.pointerY
@@ -471,6 +472,24 @@ class TouchZoneView(
             return false
         }
         val actionMasked = event.actionMasked
+        if (isExternalRawTouchActiveProvider?.invoke() == true) {
+            when (actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    Logger.log(
+                        "Mouse",
+                        "Jalur geseran jari: DEV_INPUT_UHID_MOUSE (controllerOn=${ControllerStateController.isControllerOn.value}, " +
+                            "uhidMouse=${ControllerStateController.isUhidMouseActive.value}, mode=${PointerModeController.mode.value})"
+                    )
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    Logger.log(
+                        "TouchZone",
+                        "TouchZone menerima ACTION_CANCEL saat /dev/input aktif; gerakan mouse UHID tetap dilanjutkan."
+                    )
+                }
+            }
+            return true
+        }
         if (actionMasked == MotionEvent.ACTION_CANCEL) {
             val nowUptime = SystemClock.uptimeMillis()
             val elapsedFromDownMs = if (isTrackingGesture) {
