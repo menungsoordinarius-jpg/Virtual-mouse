@@ -1173,9 +1173,11 @@ class PointerService : Service() {
                 val session = GesturePerfSession()
                 activeGesturePerfSession = session
                 val hoverRtEnabled = HoverRealtimeSettings.read(this@PointerService)
+                val clickMode = ClickModeSettings.read(this@PointerService)
                 val isMouse = PointerModeController.mode.value == PointerMode.MOUSE
                 gestureHoverRealtimeOn = isMouse && hoverRtEnabled
                 engine.setHoverRealtimeForGesture(hoverRtEnabled)
+                engine.setClickModeForGesture(clickMode)
                 if (isMouse) {
                     injectionChannel.trySend(GestureCommand.MouseBeginGesture(hoverRtEnabled, session))
                 }

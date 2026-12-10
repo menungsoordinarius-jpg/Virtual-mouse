@@ -41,6 +41,10 @@
 
     <string name="option_hover_realtime">Hover real-time (mode mouse)</string>
     <string name="option_hover_realtime_helper">Kursor aplikasi di bawah ikut bergerak saat jari digeser. Matikan jika sentuhan terasa terputus.</string>
+    <string name="option_click_mode">Gestur klik (eksperimental)</string>
+    <string name="option_click_mode_balanced">Seimbang</string>
+    <string name="option_click_mode_fast">Cepat</string>
+    <string name="option_click_mode_helper">Cepat: klik kiri tanpa jeda. Klik kanan memakai ketukan dua jari, dan ketuk dua kali menjadi klik ganda.</string>
     <string name="option_force_accessibility">Paksa pakai aksesibilitas (tes)</string>
     <string name="option_open_accessibility">Buka Pengaturan Aksesibilitas</string>
     <string name="option_developer_tools">Alat pengembang</string>

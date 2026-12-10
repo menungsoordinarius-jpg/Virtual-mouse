@@ -31,7 +31,7 @@ class PointerEngine {
         private set
 
     val isGestureActive: Boolean
-        get() = isFingerDown || isHolding || isTwoFingerScrolling
+        get() = isFingerDown || isHolding || isTwoFingerPending || isTwoFingerDragging || isTwoFingerScrolling
 
     // Callbacks umum & mode NORMAL (tidak diubah)
     var onPositionChanged: ((Float, Float) -> Unit)? = null
@@ -93,6 +93,30 @@ class PointerEngine {
     private var realtimeHoverStartScheduledAtMs: Long = 0L
     private var realtimeHoverTickScheduledAtMs: Long = 0L
 
+    // State opsi mode klik (SEIMBANG / CEPAT) dan dua jari mode MOUSE
+    private var clickModeForGesture: ClickMode = ClickMode.SEIMBANG
+    private var isTwoFingerPending: Boolean = false
+    private var isTwoFingerDragging: Boolean = false
+    private var twoFingerOneLifted: Boolean = false
+    private var twoFingerEligibleForTap: Boolean = false
+    private var finger1DownX: Float = 0f
+    private var finger1DownY: Float = 0f
+    private var finger1DownTime: Long = 0L
+    private var finger1MaxDisp: Float = 0f
+    private var finger2DownX: Float = 0f
+    private var finger2DownY: Float = 0f
+    private var finger2DownTime: Long = 0L
+    private var finger2MaxDisp: Float = 0f
+    private var twoFingerHoldRef1X: Float = 0f
+    private var twoFingerHoldRef1Y: Float = 0f
+    private var lastPendingMidX: Float = 0f
+    private var lastPendingMidY: Float = 0f
+    private var lastPendingAvgY: Float = 0f
+    private var lastPendingTime: Long = 0L
+    private var prevTwoFingerMidX: Float = 0f
+    private var prevTwoFingerMidY: Float = 0f
+    private var prevTwoFingerTime: Long = 0L
+
     // State scroll 2 jari mode MOUSE
     private var isTwoFingerScrolling: Boolean = false
     private var ignoreUntilAllUp: Boolean = false
@@ -101,10 +125,37 @@ class PointerEngine {
     private var prevScrollAvgY: Float = 0f
     private var prevScrollTime: Long = 0L
 
+    private val twoFingerHoldRunnable = Runnable {
+        if (mode == PointerMode.MOUSE &&
+            isTwoFingerPending &&
+            !twoFingerOneLifted &&
+            !isHolding &&
+            !isTwoFingerDragging &&
+            !isTwoFingerScrolling &&
+            !ignoreUntilAllUp
+        ) {
+            isTwoFingerPending = false
+            twoFingerEligibleForTap = false
+            isTwoFingerDragging = true
+            isHolding = true
+            activeMouseButton = MotionEvent.BUTTON_SECONDARY
+            holdStartPointerX = pointerX
+            holdStartPointerY = pointerY
+            prevTwoFingerMidX = lastPendingMidX
+            prevTwoFingerMidY = lastPendingMidY
+            prevTwoFingerTime = lastPendingTime
+            Logger.log("Klik", "drag kanan dua jari mulai")
+            onMouseNotTouchableRequired?.invoke("HOLD")
+            onMouseDragStarted?.invoke(pointerX, pointerY, MotionEvent.BUTTON_SECONDARY)
+        }
+    }
+
     private val hoverIdleRunnable = Runnable {
         if (mode == PointerMode.MOUSE &&
             isFingerDown &&
             !isHolding &&
+            !isTwoFingerPending &&
+            !isTwoFingerDragging &&
             !isTwoFingerScrolling &&
             !ignoreUntilAllUp &&
             hasCrossedSlopInMouseTouch
@@ -169,7 +220,7 @@ class PointerEngine {
 
     private val holdRunnable = Runnable {
         if (mode == PointerMode.MOUSE) {
-            if (isFingerDown && !isHolding && !isTwoFingerScrolling) {
+            if (isFingerDown && !isHolding && !isTwoFingerPending && !isTwoFingerDragging && !isTwoFingerScrolling) {
                 cancelPendingHoverIdle()
                 stopRealtimeHoverLoop()
                 realtimeHoverFlagSet = false
@@ -219,11 +270,17 @@ class PointerEngine {
         hoverRealtimeForGesture = enabled
     }
 
+    fun setClickModeForGesture(clickMode: ClickMode) {
+        clickModeForGesture = clickMode
+    }
+
     fun willDeferFlagRestoreOnUp(): Boolean {
         return mode == PointerMode.MOUSE &&
             hoverRealtimeForGesture &&
             realtimeHoverFlagSet &&
             !isHolding &&
+            !isTwoFingerPending &&
+            !isTwoFingerDragging &&
             !isTwoFingerScrolling &&
             !ignoreUntilAllUp &&
             isFingerDown
@@ -231,11 +288,13 @@ class PointerEngine {
 
     fun forceReleaseActiveGesture(isCancel: Boolean = true) {
         cancelPendingHold()
+        cancelPendingTwoFingerHold()
         cancelPendingSingleTap()
         cancelPendingHoverIdle()
         stopRealtimeHoverLoop()
 
         val wasHolding = isHolding
+        val wasTwoFingerDragging = isTwoFingerDragging
         val prevMode = mode
         val prevButton = activeMouseButton
 
@@ -245,6 +304,9 @@ class PointerEngine {
             val totalDx = pointerX - holdStartPointerX
             val totalDy = pointerY - holdStartPointerY
             if (prevMode == PointerMode.MOUSE && prevButton != 0) {
+                if (wasTwoFingerDragging) {
+                    Logger.log("Klik", "drag kanan dua jari selesai")
+                }
                 onMouseDragEnded?.invoke(pointerX, pointerY, totalDx, totalDy, prevButton, isCancel)
             } else if (prevMode == PointerMode.NORMAL) {
                 onHoldEnded?.invoke(pointerX, pointerY, totalDx, totalDy, isCancel)
@@ -254,6 +316,7 @@ class PointerEngine {
 
     fun cancelAll() {
         cancelPendingHold()
+        cancelPendingTwoFingerHold()
         cancelPendingSingleTap()
         cancelPendingHoverIdle()
         stopRealtimeHoverLoop()
@@ -270,6 +333,12 @@ class PointerEngine {
         lastRealtimeHoverSentX = Float.NaN
         lastRealtimeHoverSentY = Float.NaN
         activeMouseButton = 0
+        isTwoFingerPending = false
+        isTwoFingerDragging = false
+        twoFingerOneLifted = false
+        twoFingerEligibleForTap = false
+        finger1MaxDisp = 0f
+        finger2MaxDisp = 0f
         isTwoFingerScrolling = false
         ignoreUntilAllUp = false
         activeFingerPointerId = MotionEvent.INVALID_POINTER_ID
@@ -280,6 +349,10 @@ class PointerEngine {
 
     private fun cancelPendingHold() {
         mainHandler?.removeCallbacks(holdRunnable)
+    }
+
+    private fun cancelPendingTwoFingerHold() {
+        mainHandler?.removeCallbacks(twoFingerHoldRunnable)
     }
 
     private fun cancelPendingSingleTap() {
@@ -432,13 +505,31 @@ class PointerEngine {
         return true
     }
 
+    private fun dispatchTwoFingerScrollMove(avgY: Float, curTime: Long) {
+        val dy = avgY - prevScrollAvgY
+        val dt = (curTime - prevScrollTime).coerceAtLeast(1L)
+
+        prevScrollAvgY = avgY
+        prevScrollTime = curTime
+
+        if (abs(dy) > 0.01f) {
+            val speedPxPerMs = abs(dy) / dt.toFloat()
+            val gain = PointerConfig.calculateScrollGain(speedPxPerMs)
+            val rawVScroll = (dy * gain) / PointerConfig.scrollPxPerNotch
+            val vScroll = if (PointerConfig.naturalScroll) rawVScroll else -rawVScroll
+            onMouseScroll?.invoke(pointerX, pointerY, vScroll)
+        }
+    }
+
     private fun onTouchEventMouse(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 cancelPendingHold()
+                cancelPendingTwoFingerHold()
                 cancelPendingHoverIdle()
                 stopRealtimeHoverLoop()
-                val hasPendingTap = (pendingSingleTapRunnable != null)
+                val hasPendingTap =
+                    (clickModeForGesture == ClickMode.SEIMBANG) && (pendingSingleTapRunnable != null)
                 cancelPendingSingleTap()
 
                 isSecondTap = hasPendingTap
@@ -449,9 +540,15 @@ class PointerEngine {
                 isFingerDown = true
                 isHolding = false
                 activeMouseButton = 0
+                isTwoFingerPending = false
+                isTwoFingerDragging = false
+                twoFingerOneLifted = false
+                twoFingerEligibleForTap = false
                 isTwoFingerScrolling = false
                 ignoreUntilAllUp = false
                 activeFingerPointerId = event.getPointerId(0)
+                scrollPointerId1 = MotionEvent.INVALID_POINTER_ID
+                scrollPointerId2 = MotionEvent.INVALID_POINTER_ID
 
                 val x0 = event.getX(0)
                 val y0 = event.getY(0)
@@ -465,50 +562,190 @@ class PointerEngine {
                 downTouchTime = event.eventTime
                 totalMovementDuringTouch = 0f
 
+                finger1DownX = x0
+                finger1DownY = y0
+                finger1DownTime = event.eventTime
+                finger1MaxDisp = 0f
+                finger2MaxDisp = 0f
+
                 mainHandler?.postDelayed(holdRunnable, PointerConfig.holdThresholdMs)
             }
 
             MotionEvent.ACTION_POINTER_DOWN -> {
-                // Saat dua jari menyentuh, batalkan ketukan yang menunggu
+                // Saat dua jari menyentuh, batalkan ketukan/hover yang menunggu
                 cancelPendingSingleTap()
                 cancelPendingHoverIdle()
                 stopRealtimeHoverLoop()
 
-                if (!isHolding && event.pointerCount >= 2) {
+                if (!isHolding &&
+                    !isTwoFingerPending &&
+                    !isTwoFingerDragging &&
+                    !isTwoFingerScrolling &&
+                    !ignoreUntilAllUp &&
+                    isFingerDown &&
+                    event.pointerCount >= 2
+                ) {
                     cancelPendingHold()
                     hasCrossedSlopInMouseTouch = false
+                    realtimeHoverFlagSet = false
+                    lastRealtimeHoverSentX = Float.NaN
+                    lastRealtimeHoverSentY = Float.NaN
                     isFingerDown = false
                     isSecondTap = false
                     ignoreUntilAllUp = false
-                    isTwoFingerScrolling = true
 
-                    scrollPointerId1 = event.getPointerId(0)
-                    scrollPointerId2 = event.getPointerId(1)
-                    prevScrollAvgY = (event.getY(0) + event.getY(1)) / 2f
-                    prevScrollTime = event.eventTime
+                    val idx1 = event.findPointerIndex(activeFingerPointerId).let { if (it >= 0) it else 0 }
+                    val idx2 = event.actionIndex
+
+                    scrollPointerId1 = event.getPointerId(idx1)
+                    scrollPointerId2 = event.getPointerId(idx2)
+
+                    val x1 = event.getX(idx1)
+                    val y1 = event.getY(idx1)
+                    val x2 = event.getX(idx2)
+                    val y2 = event.getY(idx2)
+
+                    val disp1 = hypot((x1 - finger1DownX).toDouble(), (y1 - finger1DownY).toDouble()).toFloat()
+                    if (disp1 > finger1MaxDisp) {
+                        finger1MaxDisp = disp1
+                    }
+
+                    finger2DownX = x2
+                    finger2DownY = y2
+                    finger2DownTime = event.eventTime
+                    finger2MaxDisp = 0f
+
+                    twoFingerHoldRef1X = x1
+                    twoFingerHoldRef1Y = y1
+
+                    val touchGapMs = (finger2DownTime - finger1DownTime).coerceAtLeast(0L)
+                    twoFingerEligibleForTap =
+                        (touchGapMs <= PointerConfig.twoFingerTapWindowMs) &&
+                            (finger1MaxDisp < PointerConfig.twoFingerSlopPx)
+
+                    isTwoFingerPending = true
+                    twoFingerOneLifted = false
+                    lastPendingMidX = (x1 + x2) / 2f
+                    lastPendingMidY = (y1 + y2) / 2f
+                    lastPendingAvgY = lastPendingMidY
+                    lastPendingTime = event.eventTime
+
+                    mainHandler?.postDelayed(twoFingerHoldRunnable, PointerConfig.twoFingerHoldMs)
                 }
             }
 
             MotionEvent.ACTION_MOVE -> {
-                if (isTwoFingerScrolling) {
+                if (isTwoFingerPending) {
+                    if (!twoFingerOneLifted) {
+                        val idx1 = event.findPointerIndex(scrollPointerId1)
+                        val idx2 = event.findPointerIndex(scrollPointerId2)
+                        if (idx1 >= 0 && idx2 >= 0) {
+                            val x1 = event.getX(idx1)
+                            val y1 = event.getY(idx1)
+                            val x2 = event.getX(idx2)
+                            val y2 = event.getY(idx2)
+
+                            val tapDisp1 = hypot((x1 - finger1DownX).toDouble(), (y1 - finger1DownY).toDouble()).toFloat()
+                            if (tapDisp1 > finger1MaxDisp) finger1MaxDisp = tapDisp1
+                            val tapDisp2 = hypot((x2 - finger2DownX).toDouble(), (y2 - finger2DownY).toDouble()).toFloat()
+                            if (tapDisp2 > finger2MaxDisp) finger2MaxDisp = tapDisp2
+
+                            val holdDisp1 = hypot((x1 - twoFingerHoldRef1X).toDouble(), (y1 - twoFingerHoldRef1Y).toDouble()).toFloat()
+                            val holdDisp2 = hypot((x2 - finger2DownX).toDouble(), (y2 - finger2DownY).toDouble()).toFloat()
+
+                            if (holdDisp1 >= PointerConfig.twoFingerSlopPx ||
+                                holdDisp2 >= PointerConfig.twoFingerSlopPx
+                            ) {
+                                cancelPendingTwoFingerHold()
+                                isTwoFingerPending = false
+                                twoFingerEligibleForTap = false
+                                isTwoFingerScrolling = true
+                                prevScrollAvgY = lastPendingAvgY
+                                prevScrollTime = lastPendingTime
+                                dispatchTwoFingerScrollMove((y1 + y2) / 2f, event.eventTime)
+                            } else {
+                                lastPendingMidX = (x1 + x2) / 2f
+                                lastPendingMidY = (y1 + y2) / 2f
+                                lastPendingAvgY = lastPendingMidY
+                                lastPendingTime = event.eventTime
+                            }
+                        }
+                    } else {
+                        val idx1 = event.findPointerIndex(scrollPointerId1)
+                        if (idx1 >= 0) {
+                            val d = hypot((event.getX(idx1) - finger1DownX).toDouble(), (event.getY(idx1) - finger1DownY).toDouble()).toFloat()
+                            if (d > finger1MaxDisp) finger1MaxDisp = d
+                            if (finger1MaxDisp >= PointerConfig.twoFingerSlopPx) {
+                                twoFingerEligibleForTap = false
+                            }
+                        }
+                        val idx2 = event.findPointerIndex(scrollPointerId2)
+                        if (idx2 >= 0) {
+                            val d = hypot((event.getX(idx2) - finger2DownX).toDouble(), (event.getY(idx2) - finger2DownY).toDouble()).toFloat()
+                            if (d > finger2MaxDisp) finger2MaxDisp = d
+                            if (finger2MaxDisp >= PointerConfig.twoFingerSlopPx) {
+                                twoFingerEligibleForTap = false
+                            }
+                        }
+                    }
+                } else if (isTwoFingerDragging) {
+                    val idx1 = if (scrollPointerId1 != MotionEvent.INVALID_POINTER_ID) {
+                        event.findPointerIndex(scrollPointerId1)
+                    } else {
+                        -1
+                    }
+                    val idx2 = if (scrollPointerId2 != MotionEvent.INVALID_POINTER_ID) {
+                        event.findPointerIndex(scrollPointerId2)
+                    } else {
+                        -1
+                    }
+
+                    val midX: Float
+                    val midY: Float
+                    if (idx1 >= 0 && idx2 >= 0) {
+                        midX = (event.getX(idx1) + event.getX(idx2)) / 2f
+                        midY = (event.getY(idx1) + event.getY(idx2)) / 2f
+                    } else if (idx1 >= 0) {
+                        midX = event.getX(idx1)
+                        midY = event.getY(idx1)
+                    } else if (idx2 >= 0) {
+                        midX = event.getX(idx2)
+                        midY = event.getY(idx2)
+                    } else {
+                        return true
+                    }
+
+                    val curTime = event.eventTime
+                    val dx = midX - prevTwoFingerMidX
+                    val dy = midY - prevTwoFingerMidY
+                    val dt = (curTime - prevTwoFingerTime).coerceAtLeast(1L)
+
+                    val distance = hypot(dx.toDouble(), dy.toDouble()).toFloat()
+                    val speedPxPerMs = distance / dt.toFloat()
+                    val gain = PointerConfig.calculateGain(speedPxPerMs)
+
+                    val oldX = pointerX
+                    val oldY = pointerY
+
+                    pointerX = (pointerX + dx * gain).coerceIn(0f, (screenWidth - 1).toFloat())
+                    pointerY = (pointerY + dy * gain).coerceIn(0f, (screenHeight - 1).toFloat())
+
+                    prevTwoFingerMidX = midX
+                    prevTwoFingerMidY = midY
+                    prevTwoFingerTime = curTime
+
+                    if (pointerX != oldX || pointerY != oldY) {
+                        onPositionChanged?.invoke(pointerX, pointerY)
+                        if (activeMouseButton != 0) {
+                            onMouseDragMoved?.invoke(pointerX, pointerY, activeMouseButton)
+                        }
+                    }
+                } else if (isTwoFingerScrolling) {
                     val idx1 = event.findPointerIndex(scrollPointerId1)
                     val idx2 = event.findPointerIndex(scrollPointerId2)
                     if (idx1 >= 0 && idx2 >= 0) {
                         val avgY = (event.getY(idx1) + event.getY(idx2)) / 2f
-                        val dy = avgY - prevScrollAvgY
-                        val curTime = event.eventTime
-                        val dt = (curTime - prevScrollTime).coerceAtLeast(1L)
-
-                        prevScrollAvgY = avgY
-                        prevScrollTime = curTime
-
-                        if (abs(dy) > 0.01f) {
-                            val speedPxPerMs = abs(dy) / dt.toFloat()
-                            val gain = PointerConfig.calculateScrollGain(speedPxPerMs)
-                            val rawVScroll = (dy * gain) / PointerConfig.scrollPxPerNotch
-                            val vScroll = if (PointerConfig.naturalScroll) rawVScroll else -rawVScroll
-                            onMouseScroll?.invoke(pointerX, pointerY, vScroll)
-                        }
+                        dispatchTwoFingerScrollMove(avgY, event.eventTime)
                     }
                 } else if (!ignoreUntilAllUp) {
                     val idx = event.findPointerIndex(activeFingerPointerId)
@@ -529,6 +766,9 @@ class PointerEngine {
                         (curX - downTouchX).toDouble(),
                         (curY - downTouchY).toDouble()
                     ).toFloat()
+                    if (netDistance > finger1MaxDisp) {
+                        finger1MaxDisp = netDistance
+                    }
 
                     if (!isHolding &&
                         (netDistance >= PointerConfig.tapSlopPx || totalMovementDuringTouch >= PointerConfig.tapSlopPx)
@@ -580,8 +820,55 @@ class PointerEngine {
             }
 
             MotionEvent.ACTION_POINTER_UP -> {
-                val liftedId = event.getPointerId(event.actionIndex)
-                if (isTwoFingerScrolling) {
+                val liftedIdx = event.actionIndex
+                val liftedId = event.getPointerId(liftedIdx)
+                if (isTwoFingerPending) {
+                    if (liftedId == scrollPointerId1 || liftedId == scrollPointerId2) {
+                        cancelPendingTwoFingerHold()
+                        val lx = event.getX(liftedIdx)
+                        val ly = event.getY(liftedIdx)
+                        if (liftedId == scrollPointerId1) {
+                            val d = hypot((lx - finger1DownX).toDouble(), (ly - finger1DownY).toDouble()).toFloat()
+                            if (d > finger1MaxDisp) finger1MaxDisp = d
+                            scrollPointerId1 = MotionEvent.INVALID_POINTER_ID
+                        } else {
+                            val d = hypot((lx - finger2DownX).toDouble(), (ly - finger2DownY).toDouble()).toFloat()
+                            if (d > finger2MaxDisp) finger2MaxDisp = d
+                            scrollPointerId2 = MotionEvent.INVALID_POINTER_ID
+                        }
+                        twoFingerOneLifted = true
+                        if ((event.eventTime - finger1DownTime) > PointerConfig.twoFingerTapMaxMs) {
+                            twoFingerEligibleForTap = false
+                        }
+                    }
+                } else if (isTwoFingerDragging) {
+                    // Drag kanan dua jari selesai hanya saat semua jari terangkat
+                    if (liftedId == scrollPointerId1) {
+                        scrollPointerId1 = MotionEvent.INVALID_POINTER_ID
+                        val idx2 = if (scrollPointerId2 != MotionEvent.INVALID_POINTER_ID) {
+                            event.findPointerIndex(scrollPointerId2)
+                        } else {
+                            -1
+                        }
+                        if (idx2 >= 0) {
+                            prevTwoFingerMidX = event.getX(idx2)
+                            prevTwoFingerMidY = event.getY(idx2)
+                            prevTwoFingerTime = event.eventTime
+                        }
+                    } else if (liftedId == scrollPointerId2) {
+                        scrollPointerId2 = MotionEvent.INVALID_POINTER_ID
+                        val idx1 = if (scrollPointerId1 != MotionEvent.INVALID_POINTER_ID) {
+                            event.findPointerIndex(scrollPointerId1)
+                        } else {
+                            -1
+                        }
+                        if (idx1 >= 0) {
+                            prevTwoFingerMidX = event.getX(idx1)
+                            prevTwoFingerMidY = event.getY(idx1)
+                            prevTwoFingerTime = event.eventTime
+                        }
+                    }
+                } else if (isTwoFingerScrolling) {
                     if (liftedId == scrollPointerId1 || liftedId == scrollPointerId2) {
                         isTwoFingerScrolling = false
                         ignoreUntilAllUp = true
@@ -605,6 +892,7 @@ class PointerEngine {
 
             MotionEvent.ACTION_UP -> {
                 cancelPendingHold()
+                cancelPendingTwoFingerHold()
                 cancelPendingHoverIdle()
                 stopRealtimeHoverLoop()
                 val crossedSlop = hasCrossedSlopInMouseTouch
@@ -613,6 +901,56 @@ class PointerEngine {
                 realtimeHoverFlagSet = false
                 lastRealtimeHoverSentX = Float.NaN
                 lastRealtimeHoverSentY = Float.NaN
+
+                if (isTwoFingerPending) {
+                    val upIdx = event.actionIndex
+                    val upId = event.getPointerId(upIdx)
+                    val ux = event.getX(upIdx)
+                    val uy = event.getY(upIdx)
+                    if (upId == scrollPointerId1) {
+                        val d = hypot((ux - finger1DownX).toDouble(), (uy - finger1DownY).toDouble()).toFloat()
+                        if (d > finger1MaxDisp) finger1MaxDisp = d
+                    } else if (upId == scrollPointerId2) {
+                        val d = hypot((ux - finger2DownX).toDouble(), (uy - finger2DownY).toDouble()).toFloat()
+                        if (d > finger2MaxDisp) finger2MaxDisp = d
+                    }
+
+                    val touchGapMs = (finger2DownTime - finger1DownTime).coerceAtLeast(0L)
+                    val totalDurationMs = (event.eventTime - finger1DownTime).coerceAtLeast(0L)
+                    val shouldRightClick = twoFingerEligibleForTap &&
+                        touchGapMs <= PointerConfig.twoFingerTapWindowMs &&
+                        totalDurationMs <= PointerConfig.twoFingerTapMaxMs &&
+                        finger1MaxDisp < PointerConfig.twoFingerSlopPx &&
+                        finger2MaxDisp < PointerConfig.twoFingerSlopPx
+
+                    resetTouchState()
+
+                    if (shouldRightClick) {
+                        Logger.log(
+                            "Klik",
+                            "kanan dua jari | selangSentuh=${touchGapMs}ms | durasi=${totalDurationMs}ms"
+                        )
+                        onMouseRightClick?.invoke(pointerX, pointerY)
+                    }
+                    onMouseGestureEndedForSummary?.invoke(false)
+                    onTouchGestureFinished?.invoke()
+                    return true
+                }
+
+                if (isTwoFingerDragging) {
+                    val btn = activeMouseButton
+                    val totalDx = pointerX - holdStartPointerX
+                    val totalDy = pointerY - holdStartPointerY
+                    resetTouchState()
+                    Logger.log("Klik", "drag kanan dua jari selesai")
+                    if (btn != 0) {
+                        onMouseDragEnded?.invoke(pointerX, pointerY, totalDx, totalDy, btn, false)
+                    }
+                    onMouseGestureEndedForSummary?.invoke(false)
+                    onTouchGestureFinished?.invoke()
+                    return true
+                }
+
                 if (isTwoFingerScrolling || ignoreUntilAllUp) {
                     isTwoFingerScrolling = false
                     ignoreUntilAllUp = false
@@ -651,30 +989,52 @@ class PointerEngine {
                         (upY - downTouchY).toDouble()
                     ).toFloat()
 
-                    if (wasSecondTap &&
+                    if (clickModeForGesture == ClickMode.SEIMBANG &&
+                        wasSecondTap &&
                         duration < PointerConfig.holdThresholdMs &&
                         netDistance < PointerConfig.tapSlopPx &&
                         totalMovementDuringTouch < PointerConfig.tapSlopPx
                     ) {
                         onMouseRightClick?.invoke(pointerX, pointerY)
-                    } else if (!wasSecondTap &&
+                    } else if ((clickModeForGesture == ClickMode.CEPAT || !wasSecondTap) &&
                         duration < PointerConfig.tapMaxDurationMs &&
                         netDistance < PointerConfig.tapSlopPx &&
                         totalMovementDuringTouch < PointerConfig.tapSlopPx
                     ) {
                         val tapX = pointerX
                         val tapY = pointerY
-                        val runnable = Runnable {
-                            pendingSingleTapRunnable = null
-                            if (mode == PointerMode.MOUSE && !isFingerDown && !isHolding && !isTwoFingerScrolling) {
-                                onMouseLeftClick?.invoke(tapX, tapY)
-                            }
-                        }
-                        pendingSingleTapRunnable = runnable
-                        if (mainHandler != null) {
-                            mainHandler.postDelayed(runnable, PointerConfig.doubleTapWindowMs)
+                        val upUptimeMs = SystemClock.uptimeMillis()
+                        if (clickModeForGesture == ClickMode.CEPAT) {
+                            val jedaMs = (SystemClock.uptimeMillis() - upUptimeMs).coerceAtLeast(0L)
+                            Logger.log(
+                                "Klik",
+                                "kiri | mode=${ClickMode.CEPAT.name} | jedaSejakUP=${jedaMs}ms"
+                            )
+                            onMouseLeftClick?.invoke(tapX, tapY)
                         } else {
-                            runnable.run()
+                            val runnable = Runnable {
+                                pendingSingleTapRunnable = null
+                                if (mode == PointerMode.MOUSE &&
+                                    !isFingerDown &&
+                                    !isHolding &&
+                                    !isTwoFingerPending &&
+                                    !isTwoFingerDragging &&
+                                    !isTwoFingerScrolling
+                                ) {
+                                    val jedaMs = (SystemClock.uptimeMillis() - upUptimeMs).coerceAtLeast(0L)
+                                    Logger.log(
+                                        "Klik",
+                                        "kiri | mode=${ClickMode.SEIMBANG.name} | jedaSejakUP=${jedaMs}ms"
+                                    )
+                                    onMouseLeftClick?.invoke(tapX, tapY)
+                                }
+                            }
+                            pendingSingleTapRunnable = runnable
+                            if (mainHandler != null) {
+                                mainHandler.postDelayed(runnable, PointerConfig.doubleTapWindowMs)
+                            } else {
+                                runnable.run()
+                            }
                         }
                     } else if (hoverRealtimeForGesture && wasRealtimeFlagSet) {
                         onMouseRealtimeHoverEnd?.invoke(pointerX, pointerY)
@@ -688,16 +1048,21 @@ class PointerEngine {
 
             MotionEvent.ACTION_CANCEL -> {
                 cancelPendingHold()
+                cancelPendingTwoFingerHold()
                 cancelPendingSingleTap()
                 cancelPendingHoverIdle()
                 stopRealtimeHoverLoop()
                 val wasHolding = isHolding
+                val wasTwoFingerDragging = isTwoFingerDragging
                 val btn = activeMouseButton
                 resetTouchState()
 
                 if (wasHolding && btn != 0) {
                     val totalDx = pointerX - holdStartPointerX
                     val totalDy = pointerY - holdStartPointerY
+                    if (wasTwoFingerDragging) {
+                        Logger.log("Klik", "drag kanan dua jari selesai")
+                    }
                     onMouseDragEnded?.invoke(pointerX, pointerY, totalDx, totalDy, btn, true)
                 }
                 onMouseGestureEndedForSummary?.invoke(true)

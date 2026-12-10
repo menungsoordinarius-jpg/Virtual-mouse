@@ -120,6 +120,7 @@ class MainActivity : AppCompatActivity() {
         updateShizukuStatus()
         updateAccessibilityStatus()
         updateHoverRealtimeSwitch(HoverRealtimeSettings.read(this))
+        updateClickModeSelection(ClickModeSettings.read(this))
     }
 
     override fun onDestroy() {
@@ -305,6 +306,14 @@ class MainActivity : AppCompatActivity() {
             if (isUpdatingHoverRealtimeSwitch) return@setOnCheckedChangeListener
             HoverRealtimeSettings.set(this, isChecked)
         }
+
+        updateClickModeSelection(ClickModeSettings.read(this))
+        binding.cardClickModeBalanced.setOnClickListener {
+            ClickModeSettings.set(this, ClickMode.SEIMBANG)
+        }
+        binding.cardClickModeFast.setOnClickListener {
+            ClickModeSettings.set(this, ClickMode.CEPAT)
+        }
     }
 
     private fun startPointer() {
@@ -410,6 +419,12 @@ class MainActivity : AppCompatActivity() {
                 updateHoverRealtimeSwitch(enabled)
             }
         }
+
+        lifecycleScope.launch {
+            ClickModeSettings.clickMode.collect { clickMode ->
+                updateClickModeSelection(clickMode)
+            }
+        }
     }
 
     private fun updateModeSelection(mode: PointerMode) {
@@ -426,6 +441,22 @@ class MainActivity : AppCompatActivity() {
         binding.cardModeNormal.setCardBackgroundColor(if (!isMouse) selectedBg else unselectedBg)
         binding.tvModeNormal.setTextColor(if (!isMouse) selectedText else unselectedText)
         binding.cardModeNormal.isSelected = !isMouse
+    }
+
+    private fun updateClickModeSelection(clickMode: ClickMode) {
+        val selectedBg = ContextCompat.getColor(this, R.color.oneui_primary)
+        val unselectedBg = ContextCompat.getColor(this, R.color.oneui_mode_unselected_bg)
+        val selectedText = ContextCompat.getColor(this, R.color.oneui_on_primary)
+        val unselectedText = ContextCompat.getColor(this, R.color.oneui_text_primary)
+
+        val isFast = (clickMode == ClickMode.CEPAT)
+        binding.cardClickModeBalanced.setCardBackgroundColor(if (!isFast) selectedBg else unselectedBg)
+        binding.tvClickModeBalanced.setTextColor(if (!isFast) selectedText else unselectedText)
+        binding.cardClickModeBalanced.isSelected = !isFast
+
+        binding.cardClickModeFast.setCardBackgroundColor(if (isFast) selectedBg else unselectedBg)
+        binding.tvClickModeFast.setTextColor(if (isFast) selectedText else unselectedText)
+        binding.cardClickModeFast.isSelected = isFast
     }
 
     private fun updateHoverRealtimeSwitch(enabled: Boolean) {

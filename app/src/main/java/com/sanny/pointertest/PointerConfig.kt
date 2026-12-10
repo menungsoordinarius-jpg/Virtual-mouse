@@ -36,6 +36,18 @@ object PointerConfig {
     /** Jendela waktu ketukan kedua untuk double tap / klik kanan (ms) */
     const val doubleTapWindowMs: Long = 250L
 
+    /** Jendela waktu maksimal antara sentuhan jari ke-1 dan ke-2 untuk tap dua jari (ms) */
+    const val twoFingerTapWindowMs: Long = 120L
+
+    /** Durasi maksimal dari sentuhan pertama sampai kedua jari terangkat untuk tap dua jari (ms) */
+    const val twoFingerTapMaxMs: Long = 250L
+
+    /** Batas gerak tiap jari (px) untuk tap dua jari dan syarat diam sebelum drag kanan dua jari */
+    const val twoFingerSlopPx: Float = 24f
+
+    /** Durasi diam dua jari (ms) sebelum masuk drag kanan dua jari */
+    const val twoFingerHoldMs: Long = 300L
+
     /** Jeda jari diam sebelum menyuntikkan ACTION_HOVER_MOVE di mode mouse (ms) */
     const val hoverIdleMs: Long = 80L
 

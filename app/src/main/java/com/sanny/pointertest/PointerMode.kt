@@ -105,3 +105,40 @@ object HoverRealtimeSettings {
         return set(context, !current)
     }
 }
+
+enum class ClickMode {
+    SEIMBANG,
+    CEPAT
+}
+
+/**
+ * Pengelola opsi eksperimental "Gestur klik" untuk mode MOUSE.
+ * Disimpan di SharedPreferences dengan kunci "clickMode" (SEIMBANG default atau CEPAT).
+ */
+object ClickModeSettings {
+    private const val PREFS_NAME = "pointer_backend_prefs"
+    const val KEY_CLICK_MODE = "clickMode"
+
+    private val _clickMode = MutableStateFlow(ClickMode.SEIMBANG)
+    val clickMode: StateFlow<ClickMode> = _clickMode.asStateFlow()
+
+    fun read(context: Context): ClickMode {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_CLICK_MODE, ClickMode.SEIMBANG.name)
+        val value = if (raw == ClickMode.CEPAT.name) ClickMode.CEPAT else ClickMode.SEIMBANG
+        if (_clickMode.value != value) {
+            _clickMode.value = value
+        }
+        return value
+    }
+
+    fun set(context: Context, mode: ClickMode): ClickMode {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putString(KEY_CLICK_MODE, mode.name).apply()
+        if (_clickMode.value != mode) {
+            _clickMode.value = mode
+            Logger.log("Klik", "mode klik=${mode.name}")
+        }
+        return mode
+    }
+}
