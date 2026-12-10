@@ -29,6 +29,9 @@ class CursorView(context: Context) : View(context) {
     var isHolding: Boolean = false
         private set
 
+    var isHiddenForUhidMouse: Boolean = false
+        private set
+
     private val density = resources.displayMetrics.density
     private fun dp(v: Float): Float = v * density
 
@@ -104,18 +107,20 @@ class CursorView(context: Context) : View(context) {
     fun updatePosition(x: Float, y: Float) {
         pointerX = x
         pointerY = y
-        postInvalidateOnAnimation()
+        if (!isHiddenForUhidMouse) {
+            postInvalidateOnAnimation()
+        }
     }
 
     fun setBackendReady(ready: Boolean) {
         val changed = isBackendReady != ready
         isBackendReady = ready
-        if (!isBackendReady) {
+        if (!isBackendReady && !isHiddenForUhidMouse) {
             startSpinnerAnimation()
         } else {
             stopSpinnerAnimation()
         }
-        if (changed) {
+        if (changed && !isHiddenForUhidMouse) {
             postInvalidateOnAnimation()
         }
     }
@@ -123,10 +128,24 @@ class CursorView(context: Context) : View(context) {
     fun setHolding(holding: Boolean) {
         if (isHolding == holding) return
         isHolding = holding
-        postInvalidateOnAnimation()
+        if (!isHiddenForUhidMouse) {
+            postInvalidateOnAnimation()
+        }
+    }
+
+    fun setHiddenForUhidMouse(hidden: Boolean) {
+        if (isHiddenForUhidMouse == hidden) return
+        isHiddenForUhidMouse = hidden
+        if (hidden) {
+            stopSpinnerAnimation()
+        } else if (!isBackendReady) {
+            startSpinnerAnimation()
+        }
+        invalidate()
     }
 
     private fun startSpinnerAnimation() {
+        if (isHiddenForUhidMouse) return
         if (spinnerAnimator == null) {
             spinnerAnimator = ValueAnimator.ofFloat(0f, 360f).apply {
                 duration = 1000L
@@ -150,6 +169,7 @@ class CursorView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+        if (isHiddenForUhidMouse) return
 
         canvas.save()
         canvas.translate(pointerX, pointerY)

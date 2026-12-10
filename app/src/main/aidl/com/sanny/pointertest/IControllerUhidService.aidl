@@ -9,4 +9,5 @@ interface IControllerUhidService {
     boolean openMouse() = 5;
     boolean sendMouseReport(int buttonsMask, int dx, int dy, int wheel) = 6;
     void closeMouse() = 7;
+    String getMouseDebugInfo() = 8;
 }

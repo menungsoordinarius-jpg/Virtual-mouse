@@ -1,7 +1,10 @@
 package com.sanny.pointertest
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -303,6 +306,20 @@ class MainActivity : AppCompatActivity() {
         binding.rowDeveloperTools.setOnClickListener {
             Logger.log("UI", "Alat pengembang dibuka")
             startActivity(Intent(this, DeveloperToolsActivity::class.java))
+        }
+
+        binding.btnCopyLogMain.setOnClickListener {
+            LogConsoleStore.drainPendingLogsToBuffer()
+            val logs = LogConsoleStore.buildFullLogText()
+            if (logs.isBlank()) {
+                Toast.makeText(this, "Log masih kosong", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val clip = ClipData.newPlainText("PointerTest_Logs", logs)
+            clipboard.setPrimaryClip(clip)
+            Toast.makeText(this, "Log berhasil disalin ke papan klip!", Toast.LENGTH_SHORT).show()
+            Logger.log("Console", "Semua baris log berhasil disalin dari layar utama.")
         }
 
         binding.switchForceAccessibility.isChecked = BackendSelector.forceAccessibility.value

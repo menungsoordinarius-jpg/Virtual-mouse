@@ -23,6 +23,11 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
     companion object {
         private const val UHID_PATH = "/dev/uhid"
         private const val UHID_DESTROY = 1
+        private const val UHID_START = 2
+        private const val UHID_STOP = 3
+        private const val UHID_OPEN = 4
+        private const val UHID_CLOSE = 5
+        private const val UHID_OUTPUT = 6
         private const val UHID_CREATE2 = 11
         private const val UHID_INPUT2 = 12
         private const val BUS_USB = 0x03
@@ -101,6 +106,20 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
     @Volatile
     private var lastErrorMessage: String = ""
 
+    @Volatile
+    private var mouseStartSeen: Boolean = false
+
+    @Volatile
+    private var mouseOpenSeen: Boolean = false
+
+    @Volatile
+    private var mouseReportOkCount: Long = 0L
+
+    @Volatile
+    private var mouseReportFailCount: Long = 0L
+
+    private val mouseSeenEvents = ArrayList<String>()
+
     @Synchronized
     override fun openKeyboard(): Boolean {
         closeKeyboardInternal()
@@ -169,6 +188,11 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
     override fun openMouse(): Boolean {
         closeMouseInternal()
         lastErrorMessage = ""
+        mouseStartSeen = false
+        mouseOpenSeen = false
+        mouseReportOkCount = 0L
+        mouseReportFailCount = 0L
+        mouseSeenEvents.clear()
 
         val fd = openUhidFd() ?: return false
         mouseFd = fd
@@ -181,7 +205,8 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
             phys = "uhid/pointertest/mouse",
             uniq = "pt_ctrl_mouse_1",
             product = 0x5679,
-            descriptor = MOUSE_REPORT_DESCRIPTOR
+            descriptor = MOUSE_REPORT_DESCRIPTOR,
+            isMouse = true
         )
         if (!ok) {
             closeMouseInternal()
@@ -194,11 +219,12 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
         val fd = mouseFd
         if (fd == null || !fd.valid()) {
             lastErrorMessage = "Perangkat UHID mouse belum terbuka"
+            mouseReportFailCount++
             return false
         }
 
         return try {
-            drainIncomingEvents(fd)
+            drainIncomingEvents(fd, isMouse = true)
 
             var remX = dx
             var remY = dy
@@ -225,12 +251,15 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
 
                 writeFullEvent(fd, mouseEventBytes)
             }
+            mouseReportOkCount++
             true
         } catch (e: ErrnoException) {
             lastErrorMessage = "Gagal UHID_INPUT2 mouse: errno=${e.errno} (${e.message})"
+            mouseReportFailCount++
             false
         } catch (t: Throwable) {
             lastErrorMessage = "Gagal UHID_INPUT2 mouse: ${t.javaClass.simpleName} - ${t.message}"
+            mouseReportFailCount++
             false
         }
     }
@@ -238,6 +267,19 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
     @Synchronized
     override fun closeMouse() {
         closeMouseInternal()
+    }
+
+    @Synchronized
+    override fun getMouseDebugInfo(): String {
+        val fd = mouseFd
+        val fdValid = fd != null && fd.valid()
+        if (fdValid && fd != null) {
+            drainIncomingEvents(fd, isMouse = true)
+        }
+        val eventsLabel = if (mouseSeenEvents.isEmpty()) "none" else mouseSeenEvents.joinToString(",")
+        return "fdValid=$fdValid | start=$mouseStartSeen | open=$mouseOpenSeen | " +
+            "events=[$eventsLabel] | sentOk=$mouseReportOkCount | sentFail=$mouseReportFailCount | " +
+            "lastErr=${lastErrorMessage.ifBlank { "none" }}"
     }
 
     override fun getLastError(): String = lastErrorMessage
@@ -268,7 +310,8 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
         phys: String,
         uniq: String,
         product: Int,
-        descriptor: ByteArray
+        descriptor: ByteArray,
+        isMouse: Boolean = false
     ): Boolean {
         return try {
             buf.fill(0)
@@ -295,10 +338,20 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
             bb.put(descriptor)
 
             writeFullEvent(fd, buf)
-            try {
-                Thread.sleep(60L)
-            } catch (_: InterruptedException) {}
-            drainIncomingEvents(fd)
+            if (isMouse) {
+                for (i in 0 until 5) {
+                    try {
+                        Thread.sleep(30L)
+                    } catch (_: InterruptedException) {}
+                    drainIncomingEvents(fd, isMouse = true)
+                    if (mouseStartSeen && mouseOpenSeen) break
+                }
+            } else {
+                try {
+                    Thread.sleep(60L)
+                } catch (_: InterruptedException) {}
+                drainIncomingEvents(fd, isMouse = false)
+            }
             true
         } catch (e: ErrnoException) {
             lastErrorMessage = "Gagal UHID_CREATE2: errno=${e.errno} (${e.message})"
@@ -357,11 +410,31 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
         }
     }
 
-    private fun drainIncomingEvents(fd: FileDescriptor) {
+    private fun drainIncomingEvents(fd: FileDescriptor, isMouse: Boolean = false) {
         while (true) {
             try {
                 val read = Os.read(fd, drainBytes, 0, drainBytes.size)
                 if (read <= 0) break
+                if (isMouse && read >= 4) {
+                    val eventType = ByteBuffer.wrap(drainBytes, 0, 4).order(ByteOrder.LITTLE_ENDIAN).int
+                    val label = when (eventType) {
+                        UHID_START -> {
+                            mouseStartSeen = true
+                            "START(2)"
+                        }
+                        UHID_STOP -> "STOP(3)"
+                        UHID_OPEN -> {
+                            mouseOpenSeen = true
+                            "OPEN(4)"
+                        }
+                        UHID_CLOSE -> "CLOSE(5)"
+                        UHID_OUTPUT -> "OUTPUT(6)"
+                        else -> "EV($eventType)"
+                    }
+                    if (mouseSeenEvents.size < 16) {
+                        mouseSeenEvents.add(label)
+                    }
+                }
             } catch (e: ErrnoException) {
                 if (e.errno == OsConstants.EAGAIN) {
                     break

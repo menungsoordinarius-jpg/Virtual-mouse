@@ -60,6 +60,7 @@
     <string name="option_open_accessibility">Buka Pengaturan Aksesibilitas</string>
     <string name="option_developer_tools">Alat pengembang</string>
     <string name="option_developer_tools_subtitle">Info perangkat, koordinat uji, tombol suntik event, dan konsol log</string>
+    <string name="action_copy_log_main">Salin log</string>
 
     <!-- Halaman Alat Pengembang -->
     <string name="developer_tools_title">Alat pengembang</string>

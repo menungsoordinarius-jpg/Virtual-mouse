@@ -1148,6 +1148,7 @@ class PointerService : Service() {
         view.setHolding(engine.isHolding)
         val useHardwareCursor = PointerModeController.mode.value == PointerMode.MOUSE &&
             ControllerStateController.isUhidMouseActive.value
+        view.setHiddenForUhidMouse(useHardwareCursor)
         view.visibility = if (useHardwareCursor) View.GONE else View.VISIBLE
         cursorView = view
 
@@ -1174,7 +1175,7 @@ class PointerService : Service() {
             gravity = Gravity.TOP or Gravity.START
             x = 0
             y = 0
-            alpha = if (useAccessibilityOverlay) 1.0f else 0.5f
+            alpha = if (useHardwareCursor) 0f else if (useAccessibilityOverlay) 1.0f else 0.5f
         }
 
         cursorLayoutParams = lp
@@ -1230,6 +1231,20 @@ class PointerService : Service() {
                 gestureHoverRealtimeOn = isMouse && effectiveHoverRt
                 engine.setHoverRealtimeForGesture(effectiveHoverRt)
                 engine.setClickModeForGesture(clickMode)
+                if (isMouse) {
+                    val routeName = if (uhidMouseActive) "UHID_MOUSE_RELATIF" else "INJEKSI_LAMA"
+                    Logger.log(
+                        "Mouse",
+                        "Jalur geseran jari: $routeName (controllerOn=${ControllerStateController.isControllerOn.value}, " +
+                            "uhidMouse=${ControllerStateController.isUhidMouseActive.value}, mode=${PointerModeController.mode.value})"
+                    )
+                } else if (ControllerStateController.isUhidMouseActive.value) {
+                    Logger.log(
+                        "Mouse",
+                        "Jalur geseran jari: MODE_BIASA (controllerOn=${ControllerStateController.isControllerOn.value}, " +
+                            "uhidMouse=true, mode=${PointerModeController.mode.value})"
+                    )
+                }
                 if (isMouse && !uhidMouseActive) {
                     injectionChannel.trySend(GestureCommand.MouseBeginGesture(effectiveHoverRt, session))
                 }
@@ -1944,6 +1959,9 @@ class PointerService : Service() {
                     }
 
                     is GestureCommand.MouseHoverMove -> {
+                        if (isUhidMouseRoutingActive()) {
+                            continue
+                        }
                         var latestHover: GestureCommand.MouseHoverMove = cmd
                         while (true) {
                             val queued = injectionChannel.tryReceive().getOrNull() ?: break
@@ -1999,6 +2017,7 @@ class PointerService : Service() {
                         val nextIsCancelSummary =
                             (nextCmd as? GestureCommand.MouseEndGestureSummary)?.isCancel == true
                         if (isServiceDestroyed ||
+                            isUhidMouseRoutingActive() ||
                             activeMouseButton != 0 ||
                             engine.isHolding ||
                             nextCmd is GestureCommand.MouseDragStart ||
@@ -2048,7 +2067,11 @@ class PointerService : Service() {
                         val perfSession = currentQueuePerfSession
                         var releaseScheduledAtMs = 0L
                         try {
-                            if (!isServiceDestroyed && activeMouseButton == 0 && !engine.isHolding) {
+                            if (!isServiceDestroyed &&
+                                !isUhidMouseRoutingActive() &&
+                                activeMouseButton == 0 &&
+                                !engine.isHolding
+                            ) {
                                 val flagTime = gestureFlagSetTimeMs
                                 if (flagTime > 0L) {
                                     val readyAfterFlag = flagTime + PointerConfig.hoverAfterFlagDelayMs
@@ -2127,6 +2150,12 @@ class PointerService : Service() {
                     }
 
                     is GestureCommand.MouseClick -> {
+                        if (isUhidMouseRoutingActive()) {
+                            if (activeMouseButton != 0) {
+                                finishMouseDrag(null)
+                            }
+                            continue
+                        }
                         if (activeMouseButton != 0) {
                             finishMouseDrag(null)
                         }
@@ -2199,6 +2228,12 @@ class PointerService : Service() {
                     }
 
                     is GestureCommand.MouseDragStart -> {
+                        if (isUhidMouseRoutingActive()) {
+                            if (activeMouseButton != 0) {
+                                finishMouseDrag(null)
+                            }
+                            continue
+                        }
                         if (activeMouseButton != 0) {
                             finishMouseDrag(null)
                         }
@@ -2242,6 +2277,12 @@ class PointerService : Service() {
                     }
 
                     is GestureCommand.MouseDragMove -> {
+                        if (isUhidMouseRoutingActive()) {
+                            if (activeMouseButton != 0) {
+                                finishMouseDrag(null)
+                            }
+                            continue
+                        }
                         val btn = activeMouseButton
                         if (btn == 0) continue
 
@@ -2317,6 +2358,9 @@ class PointerService : Service() {
                     }
 
                     is GestureCommand.MouseScroll -> {
+                        if (isUhidMouseRoutingActive()) {
+                            continue
+                        }
                         var totalVScroll = cmd.vScroll
                         var targetX = cmd.x
                         var targetY = cmd.y
@@ -2908,18 +2952,66 @@ class PointerService : Service() {
         }
     }
 
+    private fun isUhidMouseRoutingActive(): Boolean {
+        return PointerModeController.mode.value == PointerMode.MOUSE &&
+            ControllerStateController.isUhidMouseActive.value
+    }
+
+    private fun applyCursorVisibilityForUhidMouse(useHardwareCursor: Boolean) {
+        val view = cursorView
+        val lp = cursorLayoutParams
+        val wm = cursorWindowManager ?: windowManager
+
+        view?.setHiddenForUhidMouse(useHardwareCursor)
+        view?.visibility = if (useHardwareCursor) View.GONE else View.VISIBLE
+
+        if (view != null && lp != null && wm != null) {
+            val targetAlpha = if (useHardwareCursor) {
+                0f
+            } else if (currentUsingAccessibilityOverlay == true) {
+                1.0f
+            } else {
+                0.5f
+            }
+            if (lp.alpha != targetAlpha) {
+                lp.alpha = targetAlpha
+                try {
+                    timedUpdateViewLayout(wm, view, lp, "kursor", "applyCursorVisibilityForUhidMouse")
+                } catch (_: Throwable) {}
+            }
+        }
+    }
+
     private fun observeUhidMouseActive() {
         serviceScope.launch {
+            var lastUseHardwareCursor: Boolean? = null
             combine(
                 ControllerStateController.isUhidMouseActive,
                 PointerModeController.mode
             ) { uhidActive, mode ->
                 uhidActive && mode == PointerMode.MOUSE
             }.collect { useHardwareCursor ->
-                cursorView?.visibility = if (useHardwareCursor) View.GONE else View.VISIBLE
-                if (!useHardwareCursor) {
+                applyCursorVisibilityForUhidMouse(useHardwareCursor)
+                if (useHardwareCursor) {
+                    if (zoneDisabledByMouseTouch) {
+                        handleMouseTouchZoneTouchable(true, "mouse UHID aktif")
+                    }
+                } else {
                     touchZoneView?.updatePointerHole(engine.pointerX, engine.pointerY)
                 }
+                if (lastUseHardwareCursor != useHardwareCursor &&
+                    (lastUseHardwareCursor != null || useHardwareCursor)
+                ) {
+                    Logger.log(
+                        "Pointer",
+                        if (useHardwareCursor) {
+                            "Gambar pointer aplikasi disembunyikan (mouse UHID aktif)"
+                        } else {
+                            "Gambar pointer aplikasi ditampilkan kembali"
+                        }
+                    )
+                }
+                lastUseHardwareCursor = useHardwareCursor
             }
         }
     }

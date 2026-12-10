@@ -15,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -58,6 +59,9 @@ class ControllerInputDispatcher(private val appContext: Context) {
     @Volatile
     private var uhidService: IControllerUhidService? = null
 
+    @Volatile
+    private var mouseMoveLogCount = 0
+
     private var userServiceArgs: Shizuku.UserServiceArgs? = null
     private var serviceConnection: ServiceConnection? = null
     private var bindDeferred: CompletableDeferred<IControllerUhidService?>? = null
@@ -76,6 +80,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
             isControllerActive = true
             useUhid = false
             useUhidMouse = false
+            mouseMoveLogCount = 0
             resetMouseMotionStateLocked()
         }
         ControllerStateController.setUhidMouseActive(false)
@@ -130,6 +135,15 @@ class ControllerInputDispatcher(private val appContext: Context) {
                 false
             }
             val mouseErr = if (!mouseOpened) readLastErrorSafe(bound, "openMouse mengembalikan false") else ""
+            val mouseDiag = try {
+                bound.mouseDebugInfo
+            } catch (t: Throwable) {
+                "getMouseDebugInfo error: ${t.javaClass.simpleName}: ${t.message}"
+            }
+            Logger.log(
+                "Controller",
+                "Hasil openMouse()=$mouseOpened | err=${mouseErr.ifBlank { "none" }} | $mouseDiag"
+            )
 
             if (!isControllerActive) {
                 unbindUhidServiceInternal()
@@ -160,6 +174,15 @@ class ControllerInputDispatcher(private val appContext: Context) {
                     "Controller",
                     "UHID gagal dibuka ($kbdErr); memakai cadangan injectInputEvent."
                 )
+            }
+
+            if (kbdOpened || mouseOpened) {
+                scope.launch(ioDispatcher) {
+                    delay(350L)
+                    if (isControllerActive) {
+                        logInputDevicesDiagnostics(bound)
+                    }
+                }
             }
         }
     }
@@ -418,7 +441,16 @@ class ControllerInputDispatcher(private val appContext: Context) {
             )
             false
         }
-        if (sent) return true
+        if (sent) {
+            if ((dx != 0 || dy != 0) && mouseMoveLogCount < 3) {
+                mouseMoveLogCount++
+                Logger.log(
+                    "Controller",
+                    "Mouse UHID delta terkirim #$mouseMoveLogCount: mask=$buttonsMask dx=$dx dy=$dy wheel=$wheel"
+                )
+            }
+            return true
+        }
 
         val err = readLastErrorSafe(service, "")
         if (err.isNotBlank()) {
@@ -736,7 +768,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
             .daemon(false)
             .processNameSuffix("controller_uhid")
             .debuggable(BuildConfig.DEBUG)
-            .version(BuildConfig.VERSION_CODE)
+            .version(BuildConfig.VERSION_CODE * 100 + 4)
 
         val conn = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
@@ -811,5 +843,65 @@ class ControllerInputDispatcher(private val appContext: Context) {
                 Shizuku.unbindUserService(args, conn, true)
             } catch (_: Throwable) {}
         }
+    }
+
+    private fun logInputDevicesDiagnostics(bound: IControllerUhidService) {
+        val updatedDiag = try {
+            bound.mouseDebugInfo
+        } catch (t: Throwable) {
+            "err:${t.message}"
+        }
+        val ids = try {
+            InputDevice.getDeviceIds()
+        } catch (t: Throwable) {
+            Logger.log("Controller", "Gagal membaca InputDevice.getDeviceIds(): ${t.message}")
+            return
+        }
+
+        var foundUhidMouse = false
+        val deviceLogs = ArrayList<String>(ids.size)
+        for ((idx, id) in ids.withIndex()) {
+            val dev = InputDevice.getDevice(id) ?: continue
+            val isMouseSource = (dev.sources and InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE
+            val isMouseDev = (dev.name == "PointerTest Controller Mouse") ||
+                (dev.vendorId == 0x1234 && dev.productId == 0x5679)
+            if (isMouseDev && isMouseSource) {
+                foundUhidMouse = true
+            }
+            val externalFlag = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                dev.isExternal.toString()
+            } else {
+                "n/a"
+            }
+            deviceLogs.add(
+                "InputDevice #${idx + 1}: id=${dev.id} | name=\"${dev.name}\" | " +
+                    "vid=0x${Integer.toHexString(dev.vendorId)} | pid=0x${Integer.toHexString(dev.productId)} | " +
+                    "external=$externalFlag | sources=0x${Integer.toHexString(dev.sources)} (${formatInputSources(dev.sources)})"
+            )
+        }
+
+        Logger.log(
+            "Controller",
+            "InputDevice check (total=${ids.size}): mouseUhidTerdaftar=${if (foundUhidMouse) "ya" else "TIDAK"} | $updatedDiag"
+        )
+        for (line in deviceLogs) {
+            Logger.log("Controller", line)
+        }
+    }
+
+    private fun formatInputSources(sources: Int): String {
+        val parts = ArrayList<String>(4)
+        fun has(mask: Int): Boolean = (sources and mask) == mask
+        if (has(InputDevice.SOURCE_MOUSE)) parts.add("MOUSE")
+        if (has(InputDevice.SOURCE_MOUSE_RELATIVE)) parts.add("MOUSE_RELATIVE")
+        if (has(InputDevice.SOURCE_KEYBOARD)) parts.add("KEYBOARD")
+        if (has(InputDevice.SOURCE_TOUCHSCREEN)) parts.add("TOUCHSCREEN")
+        if (has(InputDevice.SOURCE_TOUCHPAD)) parts.add("TOUCHPAD")
+        if (has(InputDevice.SOURCE_TRACKBALL)) parts.add("TRACKBALL")
+        if (has(InputDevice.SOURCE_DPAD)) parts.add("DPAD")
+        if (has(InputDevice.SOURCE_GAMEPAD)) parts.add("GAMEPAD")
+        if (has(InputDevice.SOURCE_JOYSTICK)) parts.add("JOYSTICK")
+        if (has(InputDevice.SOURCE_STYLUS)) parts.add("STYLUS")
+        return if (parts.isEmpty()) "OTHER" else parts.joinToString("+")
     }
 }
