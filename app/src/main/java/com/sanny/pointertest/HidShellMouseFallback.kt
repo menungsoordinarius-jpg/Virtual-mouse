@@ -24,6 +24,9 @@ class HidShellMouseFallback {
     private var outputStream: BufferedOutputStream? = null
 
     @Volatile
+    private var lastStdoutLine: String = ""
+
+    @Volatile
     private var lastStderrLine: String = ""
 
     @Volatile
@@ -34,6 +37,7 @@ class HidShellMouseFallback {
 
     fun start(descriptor: ByteArray): Boolean {
         stop()
+        lastStdoutLine = ""
         lastStderrLine = ""
         reportOkCount = 0L
         reportFailCount = 0L
@@ -41,12 +45,14 @@ class HidShellMouseFallback {
         Logger.log("HidShell", "Menjalankan cadangan /system/bin/hid via proses shell Shizuku...")
 
         val proc: Process = try {
-            val newProcessMethod = Shizuku::class.java.getMethod(
+            val newProcessMethod = Shizuku::class.java.getDeclaredMethod(
                 "newProcess",
                 Array<String>::class.java,
                 Array<String>::class.java,
                 String::class.java
-            )
+            ).apply {
+                isAccessible = true
+            }
             newProcessMethod.invoke(
                 null,
                 arrayOf("sh", "-c", "if [ -x /system/bin/hid ]; then exec /system/bin/hid -; else echo 'HID_BIN_NOT_FOUND' >&2; exit 127; fi"),
@@ -105,16 +111,20 @@ class HidShellMouseFallback {
             } catch (_: Throwable) {
                 -1
             }
-            val err = lastStderrLine.ifBlank { "tidak ada pesan stderr" }
+            val outMsg = lastStdoutLine.ifBlank { "none" }
+            val errMsg = lastStderrLine.ifBlank { "none" }
             Logger.log(
                 "HidShell",
-                "Cadangan /system/bin/hid gagal/berhenti (exitCode=$exitCode, err=$err)"
+                "Cadangan /system/bin/hid berhenti dini | exitCode=$exitCode | stdout=$outMsg | stderr=$errMsg"
             )
             stop()
             return false
         }
 
-        Logger.log("HidShell", "Cadangan /system/bin/hid aktif (proses hidup & register diterima).")
+        Logger.log(
+            "HidShell",
+            "Cadangan /system/bin/hid aktif (proses hidup & register diterima | stdout=${lastStdoutLine.ifBlank { "none" }} | stderr=${lastStderrLine.ifBlank { "none" }})."
+        )
         return true
     }
 
@@ -204,8 +214,20 @@ class HidShellMouseFallback {
             try {
                 if (proc.isAlive) {
                     proc.destroy()
+                    try {
+                        Thread.sleep(60L)
+                    } catch (_: InterruptedException) {}
                 }
             } catch (_: Throwable) {}
+            val exitCode = try {
+                if (!proc.isAlive) proc.exitValue() else -1
+            } catch (_: Throwable) {
+                -1
+            }
+            Logger.log(
+                "HidShell",
+                "Proses /system/bin/hid ditutup | exitCode=$exitCode | stdout=${lastStdoutLine.ifBlank { "none" }} | stderr=${lastStderrLine.ifBlank { "none" }}"
+            )
         }
     }
 
@@ -222,6 +244,8 @@ class HidShellMouseFallback {
                         if (trimmed.isNotEmpty()) {
                             if (isError) {
                                 lastStderrLine = trimmed
+                            } else {
+                                lastStdoutLine = trimmed
                             }
                             Logger.log("HidShell", "$label: $trimmed")
                         }

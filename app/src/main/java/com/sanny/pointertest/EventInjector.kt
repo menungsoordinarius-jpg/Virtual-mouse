@@ -342,12 +342,14 @@ object EventInjector {
      */
     fun executeShellCommand(command: String): Pair<Int, String> {
         return try {
-            val newProcessMethod = Shizuku::class.java.getMethod(
+            val newProcessMethod = Shizuku::class.java.getDeclaredMethod(
                 "newProcess",
                 Array<String>::class.java,
                 Array<String>::class.java,
                 String::class.java
-            )
+            ).apply {
+                isAccessible = true
+            }
             val process = newProcessMethod.invoke(
                 null,
                 arrayOf("sh", "-c", command),

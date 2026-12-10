@@ -27,3 +27,4 @@
 }
 -keep class com.sanny.pointertest.IControllerUhidService { *; }
 -keep class com.sanny.pointertest.IControllerUhidService$** { *; }
+-keep class rikka.shizuku.Shizuku { *; }
