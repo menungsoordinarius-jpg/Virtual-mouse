@@ -10,7 +10,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * Shizuku UserService untuk membuat perangkat keyboard virtual UHID (/dev/uhid).
+ * Shizuku UserService untuk membuat perangkat keyboard & mouse virtual UHID (/dev/uhid).
  * Berjalan di proses Shizuku sehingga dapat mengakses /dev/uhid jika diizinkan sistem.
  */
 @Keep
@@ -56,11 +56,46 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
             0x81.toByte(), 0x00.toByte(), //   Input (Data, Array) - 6 Keycodes
             0xC0.toByte()                 // End Collection
         )
+
+        // Deskriptor HID standar Mouse Relatif (3 tombol + X + Y + Wheel)
+        private val MOUSE_REPORT_DESCRIPTOR = byteArrayOf(
+            0x05.toByte(), 0x01.toByte(), // Usage Page (Generic Desktop)
+            0x09.toByte(), 0x02.toByte(), // Usage (Mouse)
+            0xA1.toByte(), 0x01.toByte(), // Collection (Application)
+            0x09.toByte(), 0x01.toByte(), //   Usage (Pointer)
+            0xA1.toByte(), 0x00.toByte(), //   Collection (Physical)
+            0x05.toByte(), 0x09.toByte(), //     Usage Page (Button)
+            0x19.toByte(), 0x01.toByte(), //     Usage Minimum (Button 1 = Left)
+            0x29.toByte(), 0x03.toByte(), //     Usage Maximum (Button 3 = Middle)
+            0x15.toByte(), 0x00.toByte(), //     Logical Minimum (0)
+            0x25.toByte(), 0x01.toByte(), //     Logical Maximum (1)
+            0x95.toByte(), 0x03.toByte(), //     Report Count (3)
+            0x75.toByte(), 0x01.toByte(), //     Report Size (1)
+            0x81.toByte(), 0x02.toByte(), //     Input (Data, Variable, Absolute)
+            0x95.toByte(), 0x01.toByte(), //     Report Count (1)
+            0x75.toByte(), 0x05.toByte(), //     Report Size (5)
+            0x81.toByte(), 0x01.toByte(), //     Input (Constant) - 5 bit padding
+            0x05.toByte(), 0x01.toByte(), //     Usage Page (Generic Desktop)
+            0x09.toByte(), 0x30.toByte(), //     Usage (X)
+            0x09.toByte(), 0x31.toByte(), //     Usage (Y)
+            0x09.toByte(), 0x38.toByte(), //     Usage (Wheel)
+            0x15.toByte(), 0x81.toByte(), //     Logical Minimum (-127)
+            0x25.toByte(), 0x7F.toByte(), //     Logical Maximum (127)
+            0x75.toByte(), 0x08.toByte(), //     Report Size (8)
+            0x95.toByte(), 0x03.toByte(), //     Report Count (3)
+            0x81.toByte(), 0x06.toByte(), //     Input (Data, Variable, Relative)
+            0xC0.toByte(),                //   End Collection
+            0xC0.toByte()                 // End Collection
+        )
     }
 
-    private var uhidFd: FileDescriptor? = null
+    private var keyboardFd: FileDescriptor? = null
+    private var mouseFd: FileDescriptor? = null
+
     private val eventBytes = ByteArray(UHID_EVENT_SIZE)
     private val eventBuffer: ByteBuffer = ByteBuffer.wrap(eventBytes).order(ByteOrder.LITTLE_ENDIAN)
+    private val mouseEventBytes = ByteArray(UHID_EVENT_SIZE)
+    private val mouseEventBuffer: ByteBuffer = ByteBuffer.wrap(mouseEventBytes).order(ByteOrder.LITTLE_ENDIAN)
     private val drainBytes = ByteArray(UHID_EVENT_SIZE)
 
     @Volatile
@@ -71,65 +106,30 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
         closeKeyboardInternal()
         lastErrorMessage = ""
 
-        val fd: FileDescriptor = try {
-            Os.open(UHID_PATH, OsConstants.O_RDWR or OsConstants.O_NONBLOCK, 0)
-        } catch (e: ErrnoException) {
-            lastErrorMessage = "Gagal buka $UHID_PATH: errno=${e.errno} (${e.message})"
-            return false
-        } catch (t: Throwable) {
-            lastErrorMessage = "Gagal buka $UHID_PATH: ${t.javaClass.simpleName} - ${t.message}"
-            return false
-        }
+        val fd = openUhidFd() ?: return false
+        keyboardFd = fd
 
-        uhidFd = fd
-
-        return try {
-            eventBytes.fill(0)
-            eventBuffer.clear()
-            eventBuffer.putInt(UHID_CREATE2)
-
-            val nameBytes = "PointerTest Controller Keyboard".toByteArray(Charsets.UTF_8)
-            val physBytes = "uhid/pointertest/controller".toByteArray(Charsets.UTF_8)
-            val uniqBytes = "pt_ctrl_kbd_1".toByteArray(Charsets.UTF_8)
-
-            eventBuffer.position(4)
-            eventBuffer.put(nameBytes, 0, nameBytes.size.coerceAtMost(127))
-            eventBuffer.position(4 + 128)
-            eventBuffer.put(physBytes, 0, physBytes.size.coerceAtMost(63))
-            eventBuffer.position(4 + 128 + 64)
-            eventBuffer.put(uniqBytes, 0, uniqBytes.size.coerceAtMost(63))
-            eventBuffer.position(4 + 128 + 64 + 64)
-            eventBuffer.putShort(KEYBOARD_REPORT_DESCRIPTOR.size.toShort())
-            eventBuffer.putShort(BUS_USB.toShort())
-            eventBuffer.putInt(0x1234) // vendor
-            eventBuffer.putInt(0x5678) // product
-            eventBuffer.putInt(1)      // version
-            eventBuffer.putInt(0)      // country
-            eventBuffer.put(KEYBOARD_REPORT_DESCRIPTOR)
-
-            writeFullEvent(fd)
-            // Beri waktu singkat agar kernel & InputReader mendaftarkan UHID keyboard
-            try {
-                Thread.sleep(60L)
-            } catch (_: InterruptedException) {}
-            drainIncomingEvents(fd)
-            true
-        } catch (e: ErrnoException) {
-            lastErrorMessage = "Gagal UHID_CREATE2: errno=${e.errno} (${e.message})"
+        val ok = sendCreate2(
+            fd = fd,
+            buf = eventBytes,
+            bb = eventBuffer,
+            name = "PointerTest Controller Keyboard",
+            phys = "uhid/pointertest/controller",
+            uniq = "pt_ctrl_kbd_1",
+            product = 0x5678,
+            descriptor = KEYBOARD_REPORT_DESCRIPTOR
+        )
+        if (!ok) {
             closeKeyboardInternal()
-            false
-        } catch (t: Throwable) {
-            lastErrorMessage = "Gagal UHID_CREATE2: ${t.javaClass.simpleName} - ${t.message}"
-            closeKeyboardInternal()
-            false
         }
+        return ok
     }
 
     @Synchronized
     override fun sendKeyReport(modifierMask: Int, keyCodes: ByteArray?): Boolean {
-        val fd = uhidFd
+        val fd = keyboardFd
         if (fd == null || !fd.valid()) {
-            lastErrorMessage = "Perangkat UHID belum terbuka"
+            lastErrorMessage = "Perangkat UHID keyboard belum terbuka"
             return false
         }
 
@@ -149,13 +149,13 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
                 }
             }
 
-            writeFullEvent(fd)
+            writeFullEvent(fd, eventBytes)
             true
         } catch (e: ErrnoException) {
-            lastErrorMessage = "Gagal UHID_INPUT2: errno=${e.errno} (${e.message})"
+            lastErrorMessage = "Gagal UHID_INPUT2 keyboard: errno=${e.errno} (${e.message})"
             false
         } catch (t: Throwable) {
-            lastErrorMessage = "Gagal UHID_INPUT2: ${t.javaClass.simpleName} - ${t.message}"
+            lastErrorMessage = "Gagal UHID_INPUT2 keyboard: ${t.javaClass.simpleName} - ${t.message}"
             false
         }
     }
@@ -165,32 +165,178 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
         closeKeyboardInternal()
     }
 
+    @Synchronized
+    override fun openMouse(): Boolean {
+        closeMouseInternal()
+        lastErrorMessage = ""
+
+        val fd = openUhidFd() ?: return false
+        mouseFd = fd
+
+        val ok = sendCreate2(
+            fd = fd,
+            buf = mouseEventBytes,
+            bb = mouseEventBuffer,
+            name = "PointerTest Controller Mouse",
+            phys = "uhid/pointertest/mouse",
+            uniq = "pt_ctrl_mouse_1",
+            product = 0x5679,
+            descriptor = MOUSE_REPORT_DESCRIPTOR
+        )
+        if (!ok) {
+            closeMouseInternal()
+        }
+        return ok
+    }
+
+    @Synchronized
+    override fun sendMouseReport(buttonsMask: Int, dx: Int, dy: Int, wheel: Int): Boolean {
+        val fd = mouseFd
+        if (fd == null || !fd.valid()) {
+            lastErrorMessage = "Perangkat UHID mouse belum terbuka"
+            return false
+        }
+
+        return try {
+            drainIncomingEvents(fd)
+
+            var remX = dx
+            var remY = dy
+            var remWheel = wheel
+            var first = true
+
+            while (first || remX != 0 || remY != 0 || remWheel != 0) {
+                first = false
+                val stepX = remX.coerceIn(-127, 127)
+                val stepY = remY.coerceIn(-127, 127)
+                val stepWheel = remWheel.coerceIn(-127, 127)
+                remX -= stepX
+                remY -= stepY
+                remWheel -= stepWheel
+
+                mouseEventBytes.fill(0)
+                mouseEventBuffer.clear()
+                mouseEventBuffer.putInt(UHID_INPUT2)
+                mouseEventBuffer.putShort(4.toShort())
+                mouseEventBuffer.put((buttonsMask and 0x07).toByte())
+                mouseEventBuffer.put(stepX.toByte())
+                mouseEventBuffer.put(stepY.toByte())
+                mouseEventBuffer.put(stepWheel.toByte())
+
+                writeFullEvent(fd, mouseEventBytes)
+            }
+            true
+        } catch (e: ErrnoException) {
+            lastErrorMessage = "Gagal UHID_INPUT2 mouse: errno=${e.errno} (${e.message})"
+            false
+        } catch (t: Throwable) {
+            lastErrorMessage = "Gagal UHID_INPUT2 mouse: ${t.javaClass.simpleName} - ${t.message}"
+            false
+        }
+    }
+
+    @Synchronized
+    override fun closeMouse() {
+        closeMouseInternal()
+    }
+
     override fun getLastError(): String = lastErrorMessage
 
     override fun destroy() {
         closeKeyboard()
+        closeMouse()
         System.exit(0)
     }
 
+    private fun openUhidFd(): FileDescriptor? {
+        return try {
+            Os.open(UHID_PATH, OsConstants.O_RDWR or OsConstants.O_NONBLOCK, 0)
+        } catch (e: ErrnoException) {
+            lastErrorMessage = "Gagal buka $UHID_PATH: errno=${e.errno} (${e.message})"
+            null
+        } catch (t: Throwable) {
+            lastErrorMessage = "Gagal buka $UHID_PATH: ${t.javaClass.simpleName} - ${t.message}"
+            null
+        }
+    }
+
+    private fun sendCreate2(
+        fd: FileDescriptor,
+        buf: ByteArray,
+        bb: ByteBuffer,
+        name: String,
+        phys: String,
+        uniq: String,
+        product: Int,
+        descriptor: ByteArray
+    ): Boolean {
+        return try {
+            buf.fill(0)
+            bb.clear()
+            bb.putInt(UHID_CREATE2)
+
+            val nameBytes = name.toByteArray(Charsets.UTF_8)
+            val physBytes = phys.toByteArray(Charsets.UTF_8)
+            val uniqBytes = uniq.toByteArray(Charsets.UTF_8)
+
+            bb.position(4)
+            bb.put(nameBytes, 0, nameBytes.size.coerceAtMost(127))
+            bb.position(4 + 128)
+            bb.put(physBytes, 0, physBytes.size.coerceAtMost(63))
+            bb.position(4 + 128 + 64)
+            bb.put(uniqBytes, 0, uniqBytes.size.coerceAtMost(63))
+            bb.position(4 + 128 + 64 + 64)
+            bb.putShort(descriptor.size.toShort())
+            bb.putShort(BUS_USB.toShort())
+            bb.putInt(0x1234) // vendor
+            bb.putInt(product)
+            bb.putInt(1)      // version
+            bb.putInt(0)      // country
+            bb.put(descriptor)
+
+            writeFullEvent(fd, buf)
+            try {
+                Thread.sleep(60L)
+            } catch (_: InterruptedException) {}
+            drainIncomingEvents(fd)
+            true
+        } catch (e: ErrnoException) {
+            lastErrorMessage = "Gagal UHID_CREATE2: errno=${e.errno} (${e.message})"
+            false
+        } catch (t: Throwable) {
+            lastErrorMessage = "Gagal UHID_CREATE2: ${t.javaClass.simpleName} - ${t.message}"
+            false
+        }
+    }
+
     private fun closeKeyboardInternal() {
-        val fd = uhidFd ?: return
-        uhidFd = null
+        val fd = keyboardFd ?: return
+        keyboardFd = null
+        destroyUhidFd(fd, eventBytes, eventBuffer, 8)
+    }
+
+    private fun closeMouseInternal() {
+        val fd = mouseFd ?: return
+        mouseFd = null
+        destroyUhidFd(fd, mouseEventBytes, mouseEventBuffer, 4)
+    }
+
+    private fun destroyUhidFd(fd: FileDescriptor, buf: ByteArray, bb: ByteBuffer, zeroReportSize: Int) {
         try {
             if (fd.valid()) {
-                // Pastikan semua tombol dilepas sebelum perangkat dihancurkan
                 try {
-                    eventBytes.fill(0)
-                    eventBuffer.clear()
-                    eventBuffer.putInt(UHID_INPUT2)
-                    eventBuffer.putShort(8.toShort())
-                    writeFullEvent(fd)
+                    buf.fill(0)
+                    bb.clear()
+                    bb.putInt(UHID_INPUT2)
+                    bb.putShort(zeroReportSize.toShort())
+                    writeFullEvent(fd, buf)
                 } catch (_: Throwable) {}
 
                 try {
-                    eventBytes.fill(0)
-                    eventBuffer.clear()
-                    eventBuffer.putInt(UHID_DESTROY)
-                    writeFullEvent(fd)
+                    buf.fill(0)
+                    bb.clear()
+                    bb.putInt(UHID_DESTROY)
+                    writeFullEvent(fd, buf)
                 } catch (_: Throwable) {}
 
                 try {
@@ -200,10 +346,10 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
         } catch (_: Throwable) {}
     }
 
-    private fun writeFullEvent(fd: FileDescriptor) {
+    private fun writeFullEvent(fd: FileDescriptor, buf: ByteArray) {
         var offset = 0
         while (offset < UHID_EVENT_SIZE) {
-            val written = Os.write(fd, eventBytes, offset, UHID_EVENT_SIZE - offset)
+            val written = Os.write(fd, buf, offset, UHID_EVENT_SIZE - offset)
             if (written <= 0) {
                 throw ErrnoException("write", OsConstants.EIO)
             }

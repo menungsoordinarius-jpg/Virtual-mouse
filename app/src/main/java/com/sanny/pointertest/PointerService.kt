@@ -31,6 +31,7 @@ import android.util.DisplayMetrics
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.Surface
+import android.view.View
 import android.view.WindowManager
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.CompletableDeferred
@@ -44,6 +45,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -775,6 +777,14 @@ class PointerService : Service() {
             val isCancel: Boolean
         ) : GestureCommand()
         data class MouseScroll(val x: Float, val y: Float, val vScroll: Float) : GestureCommand()
+        data class UhidMouseClick(val button: Int) : GestureCommand()
+        data class UhidMouseDragStart(val button: Int) : GestureCommand()
+        data class UhidMouseDragEnd(
+            val button: Int,
+            val totalDx: Float,
+            val totalDy: Float,
+            val isCancel: Boolean
+        ) : GestureCommand()
         data class ShakeStopSync(val ack: CompletableDeferred<Unit>) : GestureCommand()
     }
 
@@ -852,6 +862,7 @@ class PointerService : Service() {
         observeAccessibilityConnection()
         observePointerMode()
         observeHoverRealtime()
+        observeUhidMouseActive()
 
         BackendSelector.evaluate()
         updateCursorBackendReady()
@@ -923,6 +934,8 @@ class PointerService : Service() {
             teardownThermalMonitor()
             unregisterShakeDetector()
             stopMainHeartbeat()
+            ControllerService.setUhidTouchMouseButton(MotionEvent.BUTTON_PRIMARY, false)
+            ControllerService.setUhidTouchMouseButton(MotionEvent.BUTTON_SECONDARY, false)
             restoreZoneTouchableOnCleanup(logIfMouseWasDisabled = true)
             mainHandler.removeCallbacksAndMessages(null)
             serviceScope.cancel()
@@ -1133,6 +1146,9 @@ class PointerService : Service() {
         view.updatePosition(engine.pointerX, engine.pointerY)
         view.setBackendReady(BackendSelector.activeBackend.value != null)
         view.setHolding(engine.isHolding)
+        val useHardwareCursor = PointerModeController.mode.value == PointerMode.MOUSE &&
+            ControllerStateController.isUhidMouseActive.value
+        view.visibility = if (useHardwareCursor) View.GONE else View.VISIBLE
         cursorView = view
 
         val layoutFlag = if (useAccessibilityOverlay) {
@@ -1209,11 +1225,13 @@ class PointerService : Service() {
                 val hoverRtEnabled = HoverRealtimeSettings.read(this@PointerService)
                 val clickMode = ClickModeSettings.read(this@PointerService)
                 val isMouse = PointerModeController.mode.value == PointerMode.MOUSE
-                gestureHoverRealtimeOn = isMouse && hoverRtEnabled
-                engine.setHoverRealtimeForGesture(hoverRtEnabled)
+                val uhidMouseActive = isMouse && ControllerStateController.isUhidMouseActive.value
+                val effectiveHoverRt = if (uhidMouseActive) false else hoverRtEnabled
+                gestureHoverRealtimeOn = isMouse && effectiveHoverRt
+                engine.setHoverRealtimeForGesture(effectiveHoverRt)
                 engine.setClickModeForGesture(clickMode)
-                if (isMouse) {
-                    injectionChannel.trySend(GestureCommand.MouseBeginGesture(hoverRtEnabled, session))
+                if (isMouse && !uhidMouseActive) {
+                    injectionChannel.trySend(GestureCommand.MouseBeginGesture(effectiveHoverRt, session))
                 }
             }
             onTouchUpTimestamp = { upMs ->
@@ -1388,8 +1406,21 @@ class PointerService : Service() {
     private fun setupPointerEngineCallbacks() {
         // Gerakan mulus 60 fps ke CursorView dan pembaruan lubang TouchZoneView
         engine.onPositionChanged = { x, y ->
-            cursorView?.updatePosition(x, y)
-            touchZoneView?.updatePointerHole(x, y)
+            val useHardwareCursor = PointerModeController.mode.value == PointerMode.MOUSE &&
+                ControllerStateController.isUhidMouseActive.value
+            if (!useHardwareCursor) {
+                cursorView?.updatePosition(x, y)
+                touchZoneView?.updatePointerHole(x, y)
+            }
+        }
+
+        // Gerakan relatif tanpa clamp ke mouse virtual UHID saat Controller ON
+        engine.onMouseRelativeMoved = { dx, dy ->
+            if (PointerModeController.mode.value == PointerMode.MOUSE &&
+                ControllerStateController.isUhidMouseActive.value
+            ) {
+                ControllerService.sendUhidMouseMove(dx, dy)
+            }
         }
 
         // Gestur mode biasa: Tap, HOLD, Tahan lalu Geser (diserialkan via Channel UNLIMITED)
@@ -1422,31 +1453,39 @@ class PointerService : Service() {
 
         // Gestur mode mouse: Hover, Klik Kiri/Kanan, Drag Kiri/Kanan, Scroll 2 Jari
         engine.onMouseHoverMoved = { targetX, targetY, reason ->
-            injectionChannel.trySend(
-                GestureCommand.MouseHoverMove(targetX, targetY, reason, isRealtime = false)
-            )
+            if (!ControllerStateController.isUhidMouseActive.value) {
+                injectionChannel.trySend(
+                    GestureCommand.MouseHoverMove(targetX, targetY, reason, isRealtime = false)
+                )
+            }
         }
 
         engine.onMouseRealtimeHoverTick = { targetX, targetY ->
-            injectionChannel.trySend(
-                GestureCommand.MouseHoverMove(targetX, targetY, "hoverRealtime", isRealtime = true)
-            )
+            if (!ControllerStateController.isUhidMouseActive.value) {
+                injectionChannel.trySend(
+                    GestureCommand.MouseHoverMove(targetX, targetY, "hoverRealtime", isRealtime = true)
+                )
+            }
         }
 
         engine.onMouseRealtimeHoverEnd = { targetX, targetY ->
-            injectionChannel.trySend(
-                GestureCommand.MouseRealtimeHoverEnd(
-                    x = targetX,
-                    y = targetY,
-                    releaseDelayMs = PointerConfig.flagReleaseDelayMs
+            if (!ControllerStateController.isUhidMouseActive.value) {
+                injectionChannel.trySend(
+                    GestureCommand.MouseRealtimeHoverEnd(
+                        x = targetX,
+                        y = targetY,
+                        releaseDelayMs = PointerConfig.flagReleaseDelayMs
+                    )
                 )
-            )
+            }
         }
 
         engine.onMouseGestureEndedForSummary = { isCancel ->
-            injectionChannel.trySend(
-                GestureCommand.MouseEndGestureSummary(isCancel, activeGesturePerfSession)
-            )
+            if (!ControllerStateController.isUhidMouseActive.value) {
+                injectionChannel.trySend(
+                    GestureCommand.MouseEndGestureSummary(isCancel, activeGesturePerfSession)
+                )
+            }
         }
 
         engine.onRealtimeHoverHandlerDelay = { delayMs ->
@@ -1454,43 +1493,72 @@ class PointerService : Service() {
         }
 
         engine.onMouseLeftClick = { targetX, targetY ->
-            injectionChannel.trySend(
-                GestureCommand.MouseClick(targetX, targetY, MotionEvent.BUTTON_PRIMARY)
-            )
+            if (ControllerStateController.isUhidMouseActive.value) {
+                injectionChannel.trySend(GestureCommand.UhidMouseClick(MotionEvent.BUTTON_PRIMARY))
+            } else {
+                injectionChannel.trySend(
+                    GestureCommand.MouseClick(targetX, targetY, MotionEvent.BUTTON_PRIMARY)
+                )
+            }
         }
 
         engine.onMouseRightClick = { targetX, targetY ->
-            injectionChannel.trySend(
-                GestureCommand.MouseClick(targetX, targetY, MotionEvent.BUTTON_SECONDARY)
-            )
+            if (ControllerStateController.isUhidMouseActive.value) {
+                injectionChannel.trySend(GestureCommand.UhidMouseClick(MotionEvent.BUTTON_SECONDARY))
+            } else {
+                injectionChannel.trySend(
+                    GestureCommand.MouseClick(targetX, targetY, MotionEvent.BUTTON_SECONDARY)
+                )
+            }
         }
 
         engine.onMouseDragStarted = { targetX, targetY, button ->
             isMouseButtonHeldInQueue = true
-            cursorView?.setHolding(true)
-            injectionChannel.trySend(GestureCommand.MouseDragStart(targetX, targetY, button))
+            if (ControllerStateController.isUhidMouseActive.value) {
+                injectionChannel.trySend(GestureCommand.UhidMouseDragStart(button))
+            } else {
+                cursorView?.setHolding(true)
+                injectionChannel.trySend(GestureCommand.MouseDragStart(targetX, targetY, button))
+            }
         }
 
         engine.onMouseDragMoved = { targetX, targetY, button ->
-            injectionChannel.trySend(GestureCommand.MouseDragMove(targetX, targetY, button))
+            if (!ControllerStateController.isUhidMouseActive.value) {
+                injectionChannel.trySend(GestureCommand.MouseDragMove(targetX, targetY, button))
+            }
         }
 
         engine.onMouseDragEnded = { targetX, targetY, totalDx, totalDy, button, isCancel ->
             cursorView?.setHolding(false)
-            injectionChannel.trySend(
-                GestureCommand.MouseDragEnd(
-                    x = targetX,
-                    y = targetY,
-                    totalDx = totalDx,
-                    totalDy = totalDy,
-                    button = button,
-                    isCancel = isCancel
+            if (ControllerStateController.isUhidMouseActive.value) {
+                injectionChannel.trySend(
+                    GestureCommand.UhidMouseDragEnd(
+                        button = button,
+                        totalDx = totalDx,
+                        totalDy = totalDy,
+                        isCancel = isCancel
+                    )
                 )
-            )
+            } else {
+                injectionChannel.trySend(
+                    GestureCommand.MouseDragEnd(
+                        x = targetX,
+                        y = targetY,
+                        totalDx = totalDx,
+                        totalDy = totalDy,
+                        button = button,
+                        isCancel = isCancel
+                    )
+                )
+            }
         }
 
         engine.onMouseScroll = { targetX, targetY, vScroll ->
-            injectionChannel.trySend(GestureCommand.MouseScroll(targetX, targetY, vScroll))
+            if (ControllerStateController.isUhidMouseActive.value) {
+                ControllerService.sendUhidMouseWheel(vScroll)
+            } else {
+                injectionChannel.trySend(GestureCommand.MouseScroll(targetX, targetY, vScroll))
+            }
         }
 
         engine.onMouseNotTouchableRequired = { reason ->
@@ -1512,6 +1580,7 @@ class PointerService : Service() {
 
         // State mode MOUSE di coroutine antrean terserialkan
         var activeMouseButton = 0
+        var activeUhidDragButton = 0
         var mouseDownTime = 0L
         var mouseDragStartX = 0f
         var mouseDragStartY = 0f
@@ -1670,6 +1739,35 @@ class PointerService : Service() {
             } finally {
                 withContext(NonCancellable) {
                     activeMouseButton = 0
+                    mainHandler.post {
+                        isMouseButtonHeldInQueue = false
+                        checkPendingActionsBetweenGestures()
+                    }
+                }
+            }
+        }
+
+        suspend fun finishUhidMouseDrag(
+            button: Int,
+            totalDx: Float,
+            totalDy: Float,
+            isCancel: Boolean
+        ) {
+            try {
+                if (button != 0) {
+                    val btnLabel = if (button == MotionEvent.BUTTON_SECONDARY) "kanan" else "kiri"
+                    withContext(NonCancellable) {
+                        val ok = ControllerService.setUhidTouchMouseButtonSync(button, false)
+                        Logger.log(
+                            "Mouse",
+                            "UHID Mouse: drag $btnLabel selesai (${totalDx.toInt()},${totalDy.toInt()})" +
+                                "${if (isCancel) " [CANCEL]" else ""} -> Sukses=$ok"
+                        )
+                    }
+                }
+            } finally {
+                withContext(NonCancellable) {
+                    activeUhidDragButton = 0
                     mainHandler.post {
                         isMouseButtonHeldInQueue = false
                         checkPendingActionsBetweenGestures()
@@ -2212,6 +2310,9 @@ class PointerService : Service() {
                     }
 
                     is GestureCommand.MouseDragEnd -> {
+                        if (activeUhidDragButton != 0) {
+                            finishUhidMouseDrag(activeUhidDragButton, cmd.totalDx, cmd.totalDy, cmd.isCancel)
+                        }
                         finishMouseDrag(cmd)
                     }
 
@@ -2251,9 +2352,79 @@ class PointerService : Service() {
                         )
                     }
 
+                    is GestureCommand.UhidMouseClick -> {
+                        if (activeMouseButton != 0) {
+                            finishMouseDrag(null)
+                        }
+                        if (activeUhidDragButton != 0) {
+                            finishUhidMouseDrag(activeUhidDragButton, 0f, 0f, false)
+                        }
+                        val clickLabel = if (cmd.button == MotionEvent.BUTTON_SECONDARY) "klik kanan" else "klik kiri"
+                        var tempDisabledZone = false
+                        var pressedUhid = false
+                        try {
+                            val disabledOk = withContext(Dispatchers.Main) {
+                                if (!isServiceDestroyed && !isTouchActiveInZone && isZoneTouchable && !zoneDisabledByMouseTouch) {
+                                    zoneDisabledByNoHole = true
+                                    applyZoneTouchableOnMain(touchable = false, logTag = "Mouse", logMessage = null)
+                                    !isZoneTouchable
+                                } else {
+                                    false
+                                }
+                            }
+                            if (disabledOk) {
+                                tempDisabledZone = true
+                                delay(12L)
+                            }
+                            pressedUhid = ControllerService.setUhidTouchMouseButtonSync(cmd.button, true)
+                            if (pressedUhid) {
+                                delay(32L)
+                            }
+                        } finally {
+                            withContext(NonCancellable) {
+                                if (pressedUhid) {
+                                    ControllerService.setUhidTouchMouseButtonSync(cmd.button, false)
+                                    if (tempDisabledZone) {
+                                        delay(12L)
+                                    }
+                                }
+                                if (tempDisabledZone) {
+                                    withContext(Dispatchers.Main) {
+                                        zoneDisabledByNoHole = false
+                                        if (!zoneDisabledByMouseTouch && !isZoneTouchable) {
+                                            applyZoneTouchableOnMain(touchable = true, logTag = "Mouse", logMessage = null)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Logger.log("Mouse", "UHID Mouse: $clickLabel -> Sukses=$pressedUhid")
+                    }
+
+                    is GestureCommand.UhidMouseDragStart -> {
+                        if (activeMouseButton != 0) {
+                            finishMouseDrag(null)
+                        }
+                        if (activeUhidDragButton != 0) {
+                            finishUhidMouseDrag(activeUhidDragButton, 0f, 0f, false)
+                        }
+                        activeUhidDragButton = cmd.button
+                        val ok = ControllerService.setUhidTouchMouseButtonSync(cmd.button, true)
+                        val btnLabel = if (cmd.button == MotionEvent.BUTTON_SECONDARY) "kanan" else "kiri"
+                        Logger.log("Mouse", "UHID Mouse: drag $btnLabel mulai -> Sukses=$ok")
+                    }
+
+                    is GestureCommand.UhidMouseDragEnd -> {
+                        val btn = if (activeUhidDragButton != 0) activeUhidDragButton else cmd.button
+                        finishUhidMouseDrag(btn, cmd.totalDx, cmd.totalDy, cmd.isCancel)
+                    }
+
                     is GestureCommand.ShakeStopSync -> {
                         if (activeMouseButton != 0) {
                             finishMouseDrag(null)
+                        }
+                        if (activeUhidDragButton != 0) {
+                            finishUhidMouseDrag(activeUhidDragButton, 0f, 0f, true)
                         }
                         cmd.ack.complete(Unit)
                     }
@@ -2282,6 +2453,9 @@ class PointerService : Service() {
                 // Selalu lepaskan tombol mouse yang tertekan saat coroutine/service berhenti
                 if (activeMouseButton != 0) {
                     finishMouseDrag(null)
+                }
+                if (activeUhidDragButton != 0) {
+                    finishUhidMouseDrag(activeUhidDragButton, 0f, 0f, true)
                 }
             }
         }
@@ -2730,6 +2904,22 @@ class PointerService : Service() {
         serviceScope.launch {
             HoverRealtimeSettings.hoverRealtime.collect {
                 updateNotification()
+            }
+        }
+    }
+
+    private fun observeUhidMouseActive() {
+        serviceScope.launch {
+            combine(
+                ControllerStateController.isUhidMouseActive,
+                PointerModeController.mode
+            ) { uhidActive, mode ->
+                uhidActive && mode == PointerMode.MOUSE
+            }.collect { useHardwareCursor ->
+                cursorView?.visibility = if (useHardwareCursor) View.GONE else View.VISIBLE
+                if (!useHardwareCursor) {
+                    touchZoneView?.updatePointerHole(engine.pointerX, engine.pointerY)
+                }
             }
         }
     }

@@ -16,6 +16,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import rikka.shizuku.Shizuku
 import java.util.concurrent.Executors
@@ -35,11 +36,24 @@ class ControllerInputDispatcher(private val appContext: Context) {
     private val pressedMouseButtons = LinkedHashMap<String, Int>()
     private val heldFallbackKeyDownTimes = LinkedHashMap<Int, Long>()
 
+    // State mouse UHID (tombol dari overlay Controller dan tombol dari TouchZoneView dipisah lalu di-OR-kan)
+    private var controllerMouseButtonsMask = 0
+    private var touchZoneMouseButtonsMask = 0
+    private var pendingMoveDx = 0f
+    private var pendingMoveDy = 0f
+    private var moveFlushScheduled = false
+    private var remainderX = 0f
+    private var remainderY = 0f
+    private var remainderWheel = 0f
+
     @Volatile
     private var isControllerActive = false
 
     @Volatile
     private var useUhid = false
+
+    @Volatile
+    private var useUhidMouse = false
 
     @Volatile
     private var uhidService: IControllerUhidService? = null
@@ -56,11 +70,15 @@ class ControllerInputDispatcher(private val appContext: Context) {
     }
 
     fun activateController() {
+        ControllerConfigStore.ensureLoaded(appContext)
         synchronized(stateLock) {
             if (isControllerActive) return
             isControllerActive = true
             useUhid = false
+            useUhidMouse = false
+            resetMouseMotionStateLocked()
         }
+        ControllerStateController.setUhidMouseActive(false)
 
         if (!PointerModeController.isShizukuReady()) {
             ControllerStateController.setInputModeLabel("Aktif (Inject Cadangan)")
@@ -81,6 +99,8 @@ class ControllerInputDispatcher(private val appContext: Context) {
 
             if (bound == null) {
                 useUhid = false
+                useUhidMouse = false
+                ControllerStateController.setUhidMouseActive(false)
                 ControllerStateController.setInputModeLabel("Aktif (Inject Cadangan)")
                 Logger.log(
                     "Controller",
@@ -89,7 +109,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
                 return@launch
             }
 
-            val opened = try {
+            val kbdOpened = try {
                 bound.openKeyboard()
             } catch (t: Throwable) {
                 Logger.log(
@@ -98,29 +118,47 @@ class ControllerInputDispatcher(private val appContext: Context) {
                 )
                 false
             }
+            val kbdErr = if (!kbdOpened) readLastErrorSafe(bound, "openKeyboard mengembalikan false") else ""
+
+            val mouseOpened = try {
+                bound.openMouse()
+            } catch (t: Throwable) {
+                Logger.log(
+                    "Controller",
+                    "Mouse UHID gagal saat openMouse (${t.javaClass.simpleName}: ${t.message})."
+                )
+                false
+            }
+            val mouseErr = if (!mouseOpened) readLastErrorSafe(bound, "openMouse mengembalikan false") else ""
 
             if (!isControllerActive) {
                 unbindUhidServiceInternal()
                 return@launch
             }
 
-            if (opened) {
-                useUhid = true
+            useUhid = kbdOpened
+            useUhidMouse = mouseOpened
+            ControllerStateController.setUhidMouseActive(mouseOpened)
+
+            if (kbdOpened && mouseOpened) {
+                ControllerStateController.setInputModeLabel("Aktif (UHID + Mouse)")
+                Logger.log("Controller", "Perangkat keyboard & mouse virtual UHID aktif via Shizuku UserService (mode kamera relatif).")
+                syncPressedKeyboardStateLocked()
+            } else if (kbdOpened) {
                 ControllerStateController.setInputModeLabel("Aktif (UHID)")
                 Logger.log("Controller", "Perangkat keyboard virtual UHID aktif via Shizuku UserService.")
+                Logger.log("Controller", "Mouse UHID gagal dibuka ($mouseErr); mouse kembali memakai metode standar.")
                 syncPressedKeyboardStateLocked()
+            } else if (mouseOpened) {
+                ControllerStateController.setInputModeLabel("Aktif (Mouse UHID)")
+                Logger.log("Controller", "Keyboard UHID gagal dibuka ($kbdErr); keyboard memakai cadangan injectInputEvent.")
+                Logger.log("Controller", "Perangkat mouse virtual UHID aktif via Shizuku UserService (mode kamera relatif).")
             } else {
-                val err = try {
-                    bound.lastError
-                } catch (_: Throwable) {
-                    ""
-                }.ifBlank { "openKeyboard mengembalikan false" }
-                useUhid = false
                 unbindUhidServiceInternal()
                 ControllerStateController.setInputModeLabel("Aktif (Inject Cadangan)")
                 Logger.log(
                     "Controller",
-                    "UHID gagal dibuka ($err); memakai cadangan injectInputEvent."
+                    "UHID gagal dibuka ($kbdErr); memakai cadangan injectInputEvent."
                 )
             }
         }
@@ -129,7 +167,10 @@ class ControllerInputDispatcher(private val appContext: Context) {
     fun deactivateController() {
         synchronized(stateLock) {
             isControllerActive = false
+            useUhidMouse = false
+            resetMouseMotionStateLocked()
         }
+        ControllerStateController.setUhidMouseActive(false)
         releaseAllPressed()
         scope.launch(ioDispatcher) {
             unbindUhidServiceInternal()
@@ -206,28 +247,145 @@ class ControllerInputDispatcher(private val appContext: Context) {
         }
     }
 
+    fun sendRelativeMouseMove(dx: Float, dy: Float) {
+        val sens = ControllerConfigStore.cameraSensitivity.value
+        val scaledDx = dx * sens
+        val scaledDy = dy * sens
+        if (scaledDx == 0f && scaledDy == 0f) return
+
+        val shouldSchedule: Boolean
+        synchronized(stateLock) {
+            if (!isControllerActive || !useUhidMouse) return
+            pendingMoveDx += scaledDx
+            pendingMoveDy += scaledDy
+            shouldSchedule = !moveFlushScheduled
+            if (shouldSchedule) {
+                moveFlushScheduled = true
+            }
+        }
+        if (shouldSchedule) {
+            scope.launch(ioDispatcher) {
+                flushRelativeMouseMoveOnIo()
+            }
+        }
+    }
+
+    private fun flushRelativeMouseMoveOnIo() {
+        val stepX: Int
+        val stepY: Int
+        val buttonsMask: Int
+        synchronized(stateLock) {
+            moveFlushScheduled = false
+            if (!isControllerActive || !useUhidMouse) {
+                pendingMoveDx = 0f
+                pendingMoveDy = 0f
+                remainderX = 0f
+                remainderY = 0f
+                return
+            }
+            val totalX = pendingMoveDx + remainderX
+            val totalY = pendingMoveDy + remainderY
+            pendingMoveDx = 0f
+            pendingMoveDy = 0f
+            stepX = totalX.toInt()
+            stepY = totalY.toInt()
+            remainderX = totalX - stepX
+            remainderY = totalY - stepY
+            buttonsMask = controllerMouseButtonsMask or touchZoneMouseButtonsMask
+        }
+        if (stepX != 0 || stepY != 0) {
+            sendMouseReportOnIo(buttonsMask, stepX, stepY, 0)
+        }
+    }
+
+    fun setTouchMouseButton(button: Int, down: Boolean) {
+        val bit = buttonToHidMask(button)
+        if (bit == 0) return
+        val combinedMask: Int
+        synchronized(stateLock) {
+            if (!isControllerActive || !useUhidMouse) return
+            touchZoneMouseButtonsMask = if (down) {
+                touchZoneMouseButtonsMask or bit
+            } else {
+                touchZoneMouseButtonsMask and bit.inv()
+            }
+            combinedMask = controllerMouseButtonsMask or touchZoneMouseButtonsMask
+        }
+        scope.launch(ioDispatcher) {
+            sendMouseReportOnIo(combinedMask, 0, 0, 0)
+        }
+    }
+
+    suspend fun sendTouchMouseButtonBlocking(button: Int, down: Boolean): Boolean {
+        val bit = buttonToHidMask(button)
+        if (bit == 0) return false
+        val combinedMask: Int
+        synchronized(stateLock) {
+            if (!down) {
+                touchZoneMouseButtonsMask = touchZoneMouseButtonsMask and bit.inv()
+            } else if (!isControllerActive || !useUhidMouse) {
+                return false
+            } else {
+                touchZoneMouseButtonsMask = touchZoneMouseButtonsMask or bit
+            }
+            if (!useUhidMouse) return false
+            combinedMask = controllerMouseButtonsMask or touchZoneMouseButtonsMask
+        }
+        return withContext(ioDispatcher) {
+            sendMouseReportOnIo(combinedMask, 0, 0, 0)
+        }
+    }
+
+    fun sendMouseWheel(vScroll: Float) {
+        if (vScroll == 0f) return
+        val stepWheel: Int
+        val combinedMask: Int
+        synchronized(stateLock) {
+            if (!isControllerActive || !useUhidMouse) return
+            val totalWheel = remainderWheel + vScroll
+            stepWheel = totalWheel.toInt()
+            remainderWheel = totalWheel - stepWheel
+            combinedMask = controllerMouseButtonsMask or touchZoneMouseButtonsMask
+        }
+        if (stepWheel != 0) {
+            scope.launch(ioDispatcher) {
+                sendMouseReportOnIo(combinedMask, 0, 0, stepWheel)
+            }
+        }
+    }
+
     fun releaseAllPressed() {
         val mouseButtonsToRelease: List<Int>
         synchronized(stateLock) {
             mouseButtonsToRelease = pressedMouseButtons.values.distinct()
             pressedMouseButtons.clear()
             pressedKeyboardButtons.clear()
+            controllerMouseButtonsMask = 0
+            touchZoneMouseButtonsMask = 0
+            resetMouseMotionStateLocked()
         }
 
-        for (btn in mouseButtonsToRelease) {
-            dispatchMouseButtonUp(btn)
+        if (!useUhidMouse) {
+            for (btn in mouseButtonsToRelease) {
+                dispatchMouseButtonUp(btn)
+            }
         }
 
         scope.launch(ioDispatcher) {
-            releaseAllKeyboardInputsOnIo()
+            releaseAllKeyboardAndMouseInputsOnIo()
         }
     }
 
-    private fun releaseAllKeyboardInputsOnIo() {
+    private fun releaseAllKeyboardAndMouseInputsOnIo() {
         val service = uhidService
         if (useUhid && service != null) {
             try {
                 service.sendKeyReport(0, ByteArray(0))
+            } catch (_: Throwable) {}
+        }
+        if (useUhidMouse && service != null) {
+            try {
+                service.sendMouseReport(0, 0, 0, 0)
             } catch (_: Throwable) {}
         }
 
@@ -245,6 +403,74 @@ class ControllerInputDispatcher(private val appContext: Context) {
                 heldFallbackKeyDownTimes.clear()
             }
         }
+    }
+
+    private fun sendMouseReportOnIo(buttonsMask: Int, dx: Int, dy: Int, wheel: Int): Boolean {
+        val service = uhidService
+        if (!useUhidMouse || service == null) return false
+
+        val sent = try {
+            service.sendMouseReport(buttonsMask, dx, dy, wheel)
+        } catch (t: Throwable) {
+            Logger.log(
+                "Controller",
+                "Mouse UHID sendMouseReport gagal (${t.message}); beralih ke metode mouse standar."
+            )
+            false
+        }
+        if (sent) return true
+
+        val err = readLastErrorSafe(service, "")
+        if (err.isNotBlank()) {
+            Logger.log("Controller", "Mouse UHID error ($err); beralih ke metode mouse standar.")
+        }
+        synchronized(stateLock) {
+            useUhidMouse = false
+            resetMouseMotionStateLocked()
+        }
+        ControllerStateController.setUhidMouseActive(false)
+        updateActiveInputModeLabelLocked()
+        return false
+    }
+
+    private fun resetMouseMotionStateLocked() {
+        controllerMouseButtonsMask = 0
+        touchZoneMouseButtonsMask = 0
+        pendingMoveDx = 0f
+        pendingMoveDy = 0f
+        moveFlushScheduled = false
+        remainderX = 0f
+        remainderY = 0f
+        remainderWheel = 0f
+    }
+
+    private fun buttonToHidMask(button: Int): Int {
+        return when (button) {
+            MotionEvent.BUTTON_PRIMARY -> 0x01
+            MotionEvent.BUTTON_SECONDARY -> 0x02
+            MotionEvent.BUTTON_TERTIARY -> 0x04
+            else -> 0
+        }
+    }
+
+    private fun updateActiveInputModeLabelLocked() {
+        if (!isControllerActive) return
+        val label = when {
+            useUhid && useUhidMouse -> "Aktif (UHID + Mouse)"
+            useUhid -> "Aktif (UHID)"
+            useUhidMouse -> "Aktif (Mouse UHID)"
+            else -> "Aktif (Inject Cadangan)"
+        }
+        ControllerStateController.setInputModeLabel(label)
+    }
+
+    private fun readLastErrorSafe(service: IControllerUhidService, fallback: String): String {
+        val err = try {
+            service.lastError
+        } catch (_: Throwable) {
+            ""
+        }
+        return err.ifBlank { fallback }
     }
 
     private fun syncPressedKeyboardStateLocked() {
@@ -400,6 +626,21 @@ class ControllerInputDispatcher(private val appContext: Context) {
     }
 
     private fun dispatchMouseButtonDown(button: Int) {
+        if (useUhidMouse) {
+            val bit = buttonToHidMask(button)
+            if (bit != 0) {
+                val combinedMask: Int
+                synchronized(stateLock) {
+                    if (!isControllerActive || !useUhidMouse) return
+                    controllerMouseButtonsMask = controllerMouseButtonsMask or bit
+                    combinedMask = controllerMouseButtonsMask or touchZoneMouseButtonsMask
+                }
+                scope.launch(ioDispatcher) {
+                    sendMouseReportOnIo(combinedMask, 0, 0, 0)
+                }
+                return
+            }
+        }
         if (PointerService.controllerMouseButtonDown(button)) {
             return
         }
@@ -434,6 +675,20 @@ class ControllerInputDispatcher(private val appContext: Context) {
     }
 
     private fun dispatchMouseButtonUp(button: Int) {
+        if (useUhidMouse) {
+            val bit = buttonToHidMask(button)
+            if (bit != 0) {
+                val combinedMask: Int
+                synchronized(stateLock) {
+                    controllerMouseButtonsMask = controllerMouseButtonsMask and bit.inv()
+                    combinedMask = controllerMouseButtonsMask or touchZoneMouseButtonsMask
+                }
+                scope.launch(ioDispatcher) {
+                    sendMouseReportOnIo(combinedMask, 0, 0, 0)
+                }
+                return
+            }
+        }
         if (PointerService.controllerMouseButtonUp(button)) {
             return
         }
@@ -497,8 +752,14 @@ class ControllerInputDispatcher(private val appContext: Context) {
                 if (!deferred.isCompleted) {
                     deferred.complete(null)
                 }
-                if (isControllerActive && useUhid) {
+                val hadAnyUhid = useUhid || useUhidMouse
+                synchronized(stateLock) {
                     useUhid = false
+                    useUhidMouse = false
+                    resetMouseMotionStateLocked()
+                }
+                ControllerStateController.setUhidMouseActive(false)
+                if (isControllerActive && hadAnyUhid) {
                     ControllerStateController.setInputModeLabel("Aktif (Inject Cadangan)")
                     Logger.log("Controller", "Koneksi UHID UserService terputus; beralih ke cadangan injectInputEvent.")
                 }
@@ -524,9 +785,18 @@ class ControllerInputDispatcher(private val appContext: Context) {
     private fun unbindUhidServiceInternal() {
         val service = uhidService
         uhidService = null
+        synchronized(stateLock) {
+            useUhid = false
+            useUhidMouse = false
+            resetMouseMotionStateLocked()
+        }
+        ControllerStateController.setUhidMouseActive(false)
         if (service != null) {
             try {
                 service.closeKeyboard()
+            } catch (_: Throwable) {}
+            try {
+                service.closeMouse()
             } catch (_: Throwable) {}
         }
 

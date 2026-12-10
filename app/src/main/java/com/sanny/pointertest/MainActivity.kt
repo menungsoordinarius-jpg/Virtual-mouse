@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.text.TextUtils
+import android.widget.SeekBar
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -22,6 +23,8 @@ import androidx.lifecycle.lifecycleScope
 import com.sanny.pointertest.databinding.ActivityMainBinding
 import kotlinx.coroutines.launch
 import rikka.shizuku.Shizuku
+import java.util.Locale
+import kotlin.math.roundToInt
 
 class MainActivity : AppCompatActivity() {
 
@@ -104,6 +107,7 @@ class MainActivity : AppCompatActivity() {
 
         applySystemBarsAppearanceAndInsets()
         BackendSelector.init(this)
+        ControllerConfigStore.ensureLoaded(this)
 
         setupShizukuListeners()
         setupPointerServiceControls()
@@ -136,6 +140,7 @@ class MainActivity : AppCompatActivity() {
         updateAccessibilityStatus()
         updateHoverRealtimeSwitch(HoverRealtimeSettings.read(this))
         updateClickModeSelection(ClickModeSettings.read(this))
+        updateCameraSensitivityUi(ControllerConfigStore.cameraSensitivity.value)
     }
 
     override fun onDestroy() {
@@ -345,6 +350,25 @@ class MainActivity : AppCompatActivity() {
                 startControllerAction(PendingStartTarget.CONTROLLER_EDIT)
             }
         }
+
+        updateCameraSensitivityUi(ControllerConfigStore.cameraSensitivity.value)
+        binding.seekCameraSensitivity.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                val sens = ControllerConfigStore.MIN_CAMERA_SENSITIVITY + progress * 0.1f
+                binding.tvCameraSensitivityValue.text = String.format(
+                    Locale.US,
+                    getString(R.string.controller_camera_sensitivity_value),
+                    sens
+                )
+                if (fromUser) {
+                    ControllerConfigStore.setCameraSensitivity(this@MainActivity, sens)
+                }
+            }
+
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        })
     }
 
     private fun startControllerAction(target: PendingStartTarget) {
@@ -508,6 +532,26 @@ class MainActivity : AppCompatActivity() {
                 updateControllerUi()
             }
         }
+
+        lifecycleScope.launch {
+            ControllerConfigStore.cameraSensitivity.collect { sens ->
+                updateCameraSensitivityUi(sens)
+            }
+        }
+    }
+
+    private fun updateCameraSensitivityUi(sensitivity: Float) {
+        val progress = ((sensitivity - ControllerConfigStore.MIN_CAMERA_SENSITIVITY) / 0.1f)
+            .roundToInt()
+            .coerceIn(0, 28)
+        if (binding.seekCameraSensitivity.progress != progress) {
+            binding.seekCameraSensitivity.progress = progress
+        }
+        binding.tvCameraSensitivityValue.text = String.format(
+            Locale.US,
+            getString(R.string.controller_camera_sensitivity_value),
+            sensitivity
+        )
     }
 
     private fun updateControllerUi() {

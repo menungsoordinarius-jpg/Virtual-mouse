@@ -46,7 +46,9 @@
     <string name="action_controller_off">Controller OFF</string>
     <string name="action_controller_edit">Edit</string>
     <string name="action_controller_edit_done">Selesai Edit</string>
-    <string name="controller_helper">Tombol melayang di atas game (tahan = tekan, lepas = berhenti). Perangkat UHID hanya aktif saat Controller ON.</string>
+    <string name="controller_camera_sensitivity">Sensitivitas Kamera</string>
+    <string name="controller_camera_sensitivity_value">%.1fx</string>
+    <string name="controller_helper">Tombol melayang &amp; mouse virtual UHID (kamera relatif + klik/drag) hanya aktif saat Controller ON. Saat OFF, Mode Mouse kembali normal.</string>
 
     <string name="option_hover_realtime">Hover real-time (mode mouse)</string>
     <string name="option_hover_realtime_helper">Kursor aplikasi di bawah ikut bergerak saat jari digeser. Matikan jika sentuhan terasa terputus.</string>

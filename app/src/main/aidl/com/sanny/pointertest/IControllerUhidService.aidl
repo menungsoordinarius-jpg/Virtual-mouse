@@ -6,4 +6,7 @@ interface IControllerUhidService {
     boolean sendKeyReport(int modifierMask, in byte[] keyCodes) = 2;
     void closeKeyboard() = 3;
     String getLastError() = 4;
+    boolean openMouse() = 5;
+    boolean sendMouseReport(int buttonsMask, int dx, int dy, int wheel) = 6;
+    void closeMouse() = 7;
 }

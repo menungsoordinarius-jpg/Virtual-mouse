@@ -52,6 +52,7 @@ class PointerEngine {
     var onMouseDragMoved: ((x: Float, y: Float, button: Int) -> Unit)? = null
     var onMouseDragEnded: ((x: Float, y: Float, totalDx: Float, totalDy: Float, button: Int, isCancel: Boolean) -> Unit)? = null
     var onMouseScroll: ((x: Float, y: Float, vScroll: Float) -> Unit)? = null
+    var onMouseRelativeMoved: ((dx: Float, dy: Float) -> Unit)? = null
     var onMouseNotTouchableRequired: ((reason: String) -> Unit)? = null
     var onTouchGestureFinished: (() -> Unit)? = null
 
@@ -724,6 +725,10 @@ class PointerEngine {
                     val speedPxPerMs = distance / dt.toFloat()
                     val gain = PointerConfig.calculateGain(speedPxPerMs)
 
+                    if (dx != 0f || dy != 0f) {
+                        onMouseRelativeMoved?.invoke(dx * gain, dy * gain)
+                    }
+
                     val oldX = pointerX
                     val oldY = pointerY
 
@@ -791,6 +796,10 @@ class PointerEngine {
 
                     val speedPxPerMs = distance / dt.toFloat()
                     val gain = PointerConfig.calculateGain(speedPxPerMs)
+
+                    if (dx != 0f || dy != 0f) {
+                        onMouseRelativeMoved?.invoke(dx * gain, dy * gain)
+                    }
 
                     val oldX = pointerX
                     val oldY = pointerY

@@ -5,6 +5,7 @@ import android.view.KeyEvent
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlin.math.roundToInt
 
 object ControllerStateController {
     private val _isControllerOn = MutableStateFlow(false)
@@ -13,21 +14,33 @@ object ControllerStateController {
     private val _isEditMode = MutableStateFlow(false)
     val isEditMode: StateFlow<Boolean> = _isEditMode.asStateFlow()
 
+    private val _isUhidMouseActive = MutableStateFlow(false)
+    val isUhidMouseActive: StateFlow<Boolean> = _isUhidMouseActive.asStateFlow()
+
     private val _inputModeLabel = MutableStateFlow("Mati")
     val inputModeLabel: StateFlow<String> = _inputModeLabel.asStateFlow()
 
     fun setControllerOn(on: Boolean) {
         _isControllerOn.value = on
-        if (!on && !_isEditMode.value) {
-            _inputModeLabel.value = "Mati"
+        if (!on) {
+            _isUhidMouseActive.value = false
+            if (!_isEditMode.value) {
+                _inputModeLabel.value = "Mati"
+            }
         }
     }
 
     fun setEditMode(editing: Boolean) {
         _isEditMode.value = editing
-        if (!editing && !_isControllerOn.value) {
+        if (editing) {
+            _isUhidMouseActive.value = false
+        } else if (!_isControllerOn.value) {
             _inputModeLabel.value = "Mati"
         }
+    }
+
+    fun setUhidMouseActive(active: Boolean) {
+        _isUhidMouseActive.value = active
     }
 
     fun setInputModeLabel(label: String) {
@@ -38,9 +51,17 @@ object ControllerStateController {
 object ControllerConfigStore {
     private const val PREFS_NAME = "controller_layout_prefs"
     private const val KEY_LAYOUT_JSON = "buttons_layout_json"
+    private const val KEY_CAMERA_SENSITIVITY = "camera_sensitivity"
+
+    const val MIN_CAMERA_SENSITIVITY = 0.2f
+    const val MAX_CAMERA_SENSITIVITY = 3.0f
+    const val DEFAULT_CAMERA_SENSITIVITY = 1.0f
 
     private val _buttons = MutableStateFlow<List<ControllerButtonConfig>>(emptyList())
     val buttons: StateFlow<List<ControllerButtonConfig>> = _buttons.asStateFlow()
+
+    private val _cameraSensitivity = MutableStateFlow(DEFAULT_CAMERA_SENSITIVITY)
+    val cameraSensitivity: StateFlow<Float> = _cameraSensitivity.asStateFlow()
 
     @Volatile
     private var isInitialized = false
@@ -62,9 +83,24 @@ object ControllerConfigStore {
                 saveInternal(context, defaults)
             }
         }
+        val storedSensitivity = prefs.getFloat(KEY_CAMERA_SENSITIVITY, DEFAULT_CAMERA_SENSITIVITY)
+        _cameraSensitivity.value = normalizeSensitivity(storedSensitivity)
         _buttons.value = loaded
         isInitialized = true
         return loaded
+    }
+
+    fun setCameraSensitivity(context: Context, sensitivity: Float) {
+        val normalized = normalizeSensitivity(sensitivity)
+        _cameraSensitivity.value = normalized
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putFloat(KEY_CAMERA_SENSITIVITY, normalized).apply()
+    }
+
+    private fun normalizeSensitivity(value: Float): Float {
+        if (!value.isFinite()) return DEFAULT_CAMERA_SENSITIVITY
+        val stepped = (value * 10f).roundToInt() / 10f
+        return stepped.coerceIn(MIN_CAMERA_SENSITIVITY, MAX_CAMERA_SENSITIVITY)
     }
 
     @Synchronized

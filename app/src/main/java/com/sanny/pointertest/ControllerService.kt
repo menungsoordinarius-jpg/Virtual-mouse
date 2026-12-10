@@ -90,6 +90,30 @@ class ControllerService : Service() {
                 context.startService(intent)
             } catch (_: Throwable) {}
         }
+
+        fun sendUhidMouseMove(dx: Float, dy: Float) {
+            val svc = activeInstance ?: return
+            if (svc.isServiceDestroyed) return
+            svc.dispatcher.sendRelativeMouseMove(dx, dy)
+        }
+
+        fun setUhidTouchMouseButton(button: Int, down: Boolean) {
+            val svc = activeInstance ?: return
+            if (svc.isServiceDestroyed) return
+            svc.dispatcher.setTouchMouseButton(button, down)
+        }
+
+        suspend fun setUhidTouchMouseButtonSync(button: Int, down: Boolean): Boolean {
+            val svc = activeInstance ?: return false
+            if (svc.isServiceDestroyed) return false
+            return svc.dispatcher.sendTouchMouseButtonBlocking(button, down)
+        }
+
+        fun sendUhidMouseWheel(vScroll: Float) {
+            val svc = activeInstance ?: return
+            if (svc.isServiceDestroyed) return
+            svc.dispatcher.sendMouseWheel(vScroll)
+        }
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
