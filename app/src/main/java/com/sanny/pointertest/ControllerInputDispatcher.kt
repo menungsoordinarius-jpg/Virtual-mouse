@@ -73,7 +73,9 @@ class ControllerInputDispatcher(private val appContext: Context) {
     private var mouseMoveLogCount = 0
 
     private val hidShellFallback = HidShellMouseFallback()
-    private val geteventDiagMonitor = TouchGeteventDiagnosticMonitor()
+    private val geteventDiagMonitor = TouchGeteventDiagnosticMonitor(appContext) { dx, dy ->
+        sendRelativeMouseMove(dx, dy)
+    }
 
     private var userServiceArgs: Shizuku.UserServiceArgs? = null
     private var serviceConnection: ServiceConnection? = null
@@ -140,6 +142,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
                         }
                     }
                 } else {
+                    geteventDiagMonitor.stop()
                     ControllerStateController.setInputModeLabel("Aktif (Inject Cadangan)")
                     Logger.log(
                         "Controller",
@@ -213,6 +216,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
                     syncPressedKeyboardStateLocked()
                 }
                 kbdOpened -> {
+                    geteventDiagMonitor.stop()
                     ControllerStateController.setInputModeLabel("Aktif (UHID)")
                     Logger.log("Controller", "Perangkat keyboard virtual UHID aktif via Shizuku UserService.")
                     Logger.log("Controller", "Mouse UHID & cadangan /system/bin/hid gagal ($mouseErr); mouse kembali memakai metode standar.")

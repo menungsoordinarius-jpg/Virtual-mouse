@@ -1305,9 +1305,6 @@ class PointerService : Service() {
                     null
                 }
             }
-            isExternalRawTouchActiveProvider = {
-                isUhidMouseRoutingActive() && ControllerStateController.isRawTouchMouseActive.value
-            }
         }
         touchZoneView = view
 
@@ -1444,7 +1441,8 @@ class PointerService : Service() {
         // Gerakan relatif tanpa clamp ke mouse virtual UHID saat Controller ON
         engine.onMouseRelativeMoved = { dx, dy ->
             if (PointerModeController.mode.value == PointerMode.MOUSE &&
-                ControllerStateController.isUhidMouseActive.value
+                ControllerStateController.isUhidMouseActive.value &&
+                !ControllerStateController.isRawTouchMouseActive.value
             ) {
                 ControllerService.sendUhidMouseMove(dx, dy)
             }
@@ -3024,23 +3022,6 @@ class PointerService : Service() {
                     )
                 }
                 lastUseHardwareCursor = useHardwareCursor
-            }
-        }
-        serviceScope.launch {
-            combine(
-                ControllerStateController.isRawTouchMouseActive,
-                ControllerStateController.isUhidMouseActive,
-                PointerModeController.mode
-            ) { rawActive, uhidActive, mode ->
-                rawActive && uhidActive && mode == PointerMode.MOUSE
-            }.collect { rawRouting ->
-                if (rawRouting) {
-                    engine.cancelAll()
-                    isTouchActiveInZone = false
-                    if (zoneDisabledByMouseTouch) {
-                        handleMouseTouchZoneTouchable(true, "jalur /dev/input aktif")
-                    }
-                }
             }
         }
     }
