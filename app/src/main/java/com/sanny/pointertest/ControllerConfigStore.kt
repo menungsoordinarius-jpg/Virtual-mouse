@@ -21,6 +21,9 @@ object ControllerStateController {
     private val _isRawTouchMouseActive = MutableStateFlow(false)
     val isRawTouchMouseActive: StateFlow<Boolean> = _isRawTouchMouseActive.asStateFlow()
 
+    private val _hasRawTouchFingerDown = MutableStateFlow(false)
+    val hasRawTouchFingerDown: StateFlow<Boolean> = _hasRawTouchFingerDown.asStateFlow()
+
     private val _controllerButtonRects = MutableStateFlow<List<Rect>>(emptyList())
     val controllerButtonRects: StateFlow<List<Rect>> = _controllerButtonRects.asStateFlow()
 
@@ -32,6 +35,7 @@ object ControllerStateController {
         if (!on) {
             _isUhidMouseActive.value = false
             _isRawTouchMouseActive.value = false
+            _hasRawTouchFingerDown.value = false
             _controllerButtonRects.value = emptyList()
             if (!_isEditMode.value) {
                 _inputModeLabel.value = "Mati"
@@ -44,6 +48,7 @@ object ControllerStateController {
         if (editing) {
             _isUhidMouseActive.value = false
             _isRawTouchMouseActive.value = false
+            _hasRawTouchFingerDown.value = false
         } else if (!_isControllerOn.value) {
             _inputModeLabel.value = "Mati"
         }
@@ -53,11 +58,19 @@ object ControllerStateController {
         _isUhidMouseActive.value = active
         if (!active) {
             _isRawTouchMouseActive.value = false
+            _hasRawTouchFingerDown.value = false
         }
     }
 
     fun setRawTouchMouseActive(active: Boolean) {
         _isRawTouchMouseActive.value = active
+        if (!active) {
+            _hasRawTouchFingerDown.value = false
+        }
+    }
+
+    fun setRawTouchFingerDown(down: Boolean) {
+        _hasRawTouchFingerDown.value = down
     }
 
     fun setControllerButtonRects(rects: List<Rect>) {

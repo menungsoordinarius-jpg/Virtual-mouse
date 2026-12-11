@@ -144,6 +144,7 @@ class TouchGeteventDiagnosticMonitor(
 
     fun requestStopSignal() {
         ControllerStateController.setRawTouchMouseActive(false)
+        ControllerStateController.setRawTouchFingerDown(false)
         synchronized(lifecycleLock) {
             activeSessionId++
             activeStopFlag?.set(true)
@@ -152,6 +153,7 @@ class TouchGeteventDiagnosticMonitor(
 
     fun stop() {
         ControllerStateController.setRawTouchMouseActive(false)
+        ControllerStateController.setRawTouchFingerDown(false)
 
         val proc: Process?
         val worker: Thread?
@@ -391,6 +393,7 @@ class TouchGeteventDiagnosticMonitor(
             }
             if (sessionId == activeSessionId) {
                 ControllerStateController.setRawTouchMouseActive(false)
+                ControllerStateController.setRawTouchFingerDown(false)
             }
             if (!wasIntentionalStop) {
                 val detail = unexpectedStopReason ?: "stream EOF (exitCode=$exitCode)"
@@ -540,6 +543,7 @@ class TouchGeteventDiagnosticMonitor(
                             slot.reset()
                         }
                         cameraSlot = -1
+                        ControllerStateController.setRawTouchFingerDown(false)
                     }
                 }
             } else {
@@ -558,11 +562,15 @@ class TouchGeteventDiagnosticMonitor(
 
                 val buttonRects = ControllerStateController.controllerButtonRects.value
                 val canEmit = shouldEmitRawMouseMove()
+                var anyNonButtonFingerDown = false
 
                 for (s in 0 until MAX_SLOTS) {
                     val slot = slots[s]
                     if (!slot.isActive) continue
                     if (!slot.hasRawX || !slot.hasRawY) {
+                        if (!slot.decisionMade || !slot.ignoredAsButton) {
+                            anyNonButtonFingerDown = true
+                        }
                         slot.dirtyInFrame = false
                         continue
                     }
@@ -585,10 +593,14 @@ class TouchGeteventDiagnosticMonitor(
                         slot.ignoredAsButton = hitButton
                         slot.prevScreenX = sx
                         slot.prevScreenY = sy
-                        if (!hitButton && cameraSlot == -1) {
-                            cameraSlot = s
+                        if (!hitButton) {
+                            anyNonButtonFingerDown = true
+                            if (cameraSlot == -1) {
+                                cameraSlot = s
+                            }
                         }
                     } else if (!slot.ignoredAsButton) {
+                        anyNonButtonFingerDown = true
                         if (slot.prevScreenX.isNaN() || slot.prevScreenY.isNaN()) {
                             slot.prevScreenX = sx
                             slot.prevScreenY = sy
@@ -615,6 +627,7 @@ class TouchGeteventDiagnosticMonitor(
 
                     slot.dirtyInFrame = false
                 }
+                ControllerStateController.setRawTouchFingerDown(anyNonButtonFingerDown)
             }
         }
 

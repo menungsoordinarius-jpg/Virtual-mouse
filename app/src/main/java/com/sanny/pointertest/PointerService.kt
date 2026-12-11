@@ -28,6 +28,7 @@ import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
 import android.util.DisplayMetrics
+import android.view.Choreographer
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.Surface
@@ -37,6 +38,7 @@ import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -46,12 +48,16 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import rikka.shizuku.Shizuku
 import java.util.Locale
+import kotlin.coroutines.resume
 import kotlin.math.abs
 import kotlin.math.sqrt
 
@@ -168,6 +174,11 @@ class PointerService : Service() {
     private var gestureLastRealtimeHoverTimeMs: Long = 0L
     private var zoneDisabledByNoHole: Boolean = false
     private var zoneDisabledByMouseTouch: Boolean = false
+    @Volatile
+    private var zoneDisabledByUhidClickOrDrag: Boolean = false
+    @Volatile
+    private var uhidDragAwaitingRawFingerUp: Boolean = false
+    private var uhidDragWatcherJob: Job? = null
     private var isTouchActiveInZone: Boolean = false
     private var appliedZoneKeyboardKind: KeyboardDisplayKind = KeyboardDisplayKind.NONE
     private var appliedZoneKeyboardHeightPx: Int = 0
@@ -721,9 +732,17 @@ class PointerService : Service() {
                 "TouchZone",
                 "Pengaman 30 detik: zona NOT_TOUCHABLE terlalu lama, memulihkan touchable otomatis."
             )
-            val wasMouseTouchDisabled = zoneDisabledByMouseTouch
+            val wasMouseTouchDisabled = zoneDisabledByMouseTouch || zoneDisabledByUhidClickOrDrag
+            uhidDragWatcherJob?.cancel()
+            uhidDragWatcherJob = null
+            uhidDragAwaitingRawFingerUp = false
+            if (zoneDisabledByUhidClickOrDrag) {
+                ControllerService.setUhidTouchMouseButton(MotionEvent.BUTTON_PRIMARY, false)
+                ControllerService.setUhidTouchMouseButton(MotionEvent.BUTTON_SECONDARY, false)
+            }
             zoneDisabledByNoHole = false
             zoneDisabledByMouseTouch = false
+            zoneDisabledByUhidClickOrDrag = false
             applyZoneTouchableOnMain(
                 touchable = true,
                 logTag = if (wasMouseTouchDisabled) "Mouse" else "Pointer",
@@ -942,6 +961,9 @@ class PointerService : Service() {
             teardownThermalMonitor()
             unregisterShakeDetector()
             stopMainHeartbeat()
+            uhidDragWatcherJob?.cancel()
+            uhidDragWatcherJob = null
+            uhidDragAwaitingRawFingerUp = false
             ControllerService.setUhidTouchMouseButton(MotionEvent.BUTTON_PRIMARY, false)
             ControllerService.setUhidTouchMouseButton(MotionEvent.BUTTON_SECONDARY, false)
             restoreZoneTouchableOnCleanup(logIfMouseWasDisabled = true)
@@ -1373,9 +1395,13 @@ class PointerService : Service() {
 
     private fun removeTouchZoneWindow() {
         mainHandler.removeCallbacks(zoneTouchableTimeoutRunnable)
+        uhidDragWatcherJob?.cancel()
+        uhidDragWatcherJob = null
+        uhidDragAwaitingRawFingerUp = false
         isZoneTouchable = true
         zoneDisabledByNoHole = false
         zoneDisabledByMouseTouch = false
+        zoneDisabledByUhidClickOrDrag = false
         isTouchActiveInZone = false
         pendingZoneKeyboardResize = false
         appliedZoneKeyboardKind = KeyboardDisplayKind.NONE
@@ -1540,6 +1566,9 @@ class PointerService : Service() {
         engine.onMouseDragStarted = { targetX, targetY, button ->
             isMouseButtonHeldInQueue = true
             if (ControllerStateController.isUhidMouseActive.value) {
+                if (ControllerStateController.isRawTouchMouseActive.value) {
+                    uhidDragAwaitingRawFingerUp = true
+                }
                 injectionChannel.trySend(GestureCommand.UhidMouseDragStart(button))
             } else {
                 cursorView?.setHolding(true)
@@ -1556,14 +1585,16 @@ class PointerService : Service() {
         engine.onMouseDragEnded = { targetX, targetY, totalDx, totalDy, button, isCancel ->
             cursorView?.setHolding(false)
             if (ControllerStateController.isUhidMouseActive.value) {
-                injectionChannel.trySend(
-                    GestureCommand.UhidMouseDragEnd(
-                        button = button,
-                        totalDx = totalDx,
-                        totalDy = totalDy,
-                        isCancel = isCancel
+                if (!(isCancel && uhidDragAwaitingRawFingerUp)) {
+                    injectionChannel.trySend(
+                        GestureCommand.UhidMouseDragEnd(
+                            button = button,
+                            totalDx = totalDx,
+                            totalDy = totalDy,
+                            isCancel = isCancel
+                        )
                     )
-                )
+                }
             } else {
                 injectionChannel.trySend(
                     GestureCommand.MouseDragEnd(
@@ -1587,7 +1618,9 @@ class PointerService : Service() {
         }
 
         engine.onMouseNotTouchableRequired = { reason ->
-            handleMouseTouchZoneTouchable(touchable = false, reason = reason)
+            if (!ControllerStateController.isUhidMouseActive.value) {
+                handleMouseTouchZoneTouchable(touchable = false, reason = reason)
+            }
         }
 
         engine.onTouchGestureFinished = {
@@ -1779,10 +1812,23 @@ class PointerService : Service() {
             isCancel: Boolean
         ) {
             try {
+                uhidDragWatcherJob?.cancel()
+                uhidDragWatcherJob = null
+                uhidDragAwaitingRawFingerUp = false
                 if (button != 0) {
                     val btnLabel = if (button == MotionEvent.BUTTON_SECONDARY) "kanan" else "kiri"
                     withContext(NonCancellable) {
                         val ok = ControllerService.setUhidTouchMouseButtonSync(button, false)
+                        val shouldWaitLiftAndSettle = !isServiceDestroyed &&
+                            zoneDisabledByUhidClickOrDrag &&
+                            isUhidMouseRoutingActive() &&
+                            ControllerStateController.isRawTouchMouseActive.value
+                        if (shouldWaitLiftAndSettle) {
+                            awaitRawFingersUpForUhidClickOrDrag()
+                            if (!isServiceDestroyed) {
+                                delay(16L)
+                            }
+                        }
                         Logger.log(
                             "Mouse",
                             "UHID Mouse: drag $btnLabel selesai (${totalDx.toInt()},${totalDy.toInt()})" +
@@ -1793,6 +1839,12 @@ class PointerService : Service() {
             } finally {
                 withContext(NonCancellable) {
                     activeUhidDragButton = 0
+                    uhidDragAwaitingRawFingerUp = false
+                    if (zoneDisabledByUhidClickOrDrag) {
+                        withContext(Dispatchers.Main) {
+                            restoreUhidClickOrDragZoneTouchable("akhir drag")
+                        }
+                    }
                     mainHandler.post {
                         isMouseButtonHeldInQueue = false
                         checkPendingActionsBetweenGestures()
@@ -2417,37 +2469,30 @@ class PointerService : Service() {
                         var tempDisabledZone = false
                         var pressedUhid = false
                         try {
-                            val disabledOk = withContext(Dispatchers.Main) {
-                                if (!isServiceDestroyed && !isTouchActiveInZone && isZoneTouchable && !zoneDisabledByMouseTouch) {
-                                    zoneDisabledByNoHole = true
-                                    applyZoneTouchableOnMain(touchable = false, logTag = "Mouse", logMessage = null)
-                                    !isZoneTouchable
-                                } else {
-                                    false
+                            tempDisabledZone = enableZoneNotTouchableAndWaitOnIo(clickLabel)
+                            if (tempDisabledZone && !isServiceDestroyed && isUhidMouseRoutingActive()) {
+                                pressedUhid = ControllerService.setUhidTouchMouseButtonSync(cmd.button, true)
+                                if (pressedUhid) {
+                                    delay(32L)
                                 }
-                            }
-                            if (disabledOk) {
-                                tempDisabledZone = true
-                                delay(12L)
-                            }
-                            pressedUhid = ControllerService.setUhidTouchMouseButtonSync(cmd.button, true)
-                            if (pressedUhid) {
-                                delay(32L)
                             }
                         } finally {
                             withContext(NonCancellable) {
                                 if (pressedUhid) {
                                     ControllerService.setUhidTouchMouseButtonSync(cmd.button, false)
-                                    if (tempDisabledZone) {
-                                        delay(12L)
+                                    if (!isServiceDestroyed &&
+                                        isUhidMouseRoutingActive() &&
+                                        ControllerStateController.isRawTouchMouseActive.value
+                                    ) {
+                                        awaitRawFingersUpForUhidClickOrDrag()
+                                    }
+                                    if (tempDisabledZone && !isServiceDestroyed) {
+                                        delay(16L)
                                     }
                                 }
-                                if (tempDisabledZone) {
+                                if (tempDisabledZone || zoneDisabledByUhidClickOrDrag) {
                                     withContext(Dispatchers.Main) {
-                                        zoneDisabledByNoHole = false
-                                        if (!zoneDisabledByMouseTouch && !isZoneTouchable) {
-                                            applyZoneTouchableOnMain(touchable = true, logTag = "Mouse", logMessage = null)
-                                        }
+                                        restoreUhidClickOrDragZoneTouchable("akhir $clickLabel")
                                     }
                                 }
                             }
@@ -2462,10 +2507,67 @@ class PointerService : Service() {
                         if (activeUhidDragButton != 0) {
                             finishUhidMouseDrag(activeUhidDragButton, 0f, 0f, false)
                         }
-                        activeUhidDragButton = cmd.button
-                        val ok = ControllerService.setUhidTouchMouseButtonSync(cmd.button, true)
                         val btnLabel = if (cmd.button == MotionEvent.BUTTON_SECONDARY) "kanan" else "kiri"
-                        Logger.log("Mouse", "UHID Mouse: drag $btnLabel mulai -> Sukses=$ok")
+                        val useGeteventDrag = ControllerStateController.isRawTouchMouseActive.value &&
+                            isUhidMouseRoutingActive()
+
+                        if (!useGeteventDrag) {
+                            uhidDragAwaitingRawFingerUp = false
+                            if (!isServiceDestroyed && isUhidMouseRoutingActive()) {
+                                activeUhidDragButton = cmd.button
+                                val ok = ControllerService.setUhidTouchMouseButtonSync(cmd.button, true)
+                                if (!ok) {
+                                    activeUhidDragButton = 0
+                                    mainHandler.post {
+                                        isMouseButtonHeldInQueue = false
+                                        checkPendingActionsBetweenGestures()
+                                    }
+                                }
+                                Logger.log("Mouse", "UHID Mouse: drag $btnLabel mulai -> Sukses=$ok")
+                            } else {
+                                mainHandler.post {
+                                    isMouseButtonHeldInQueue = false
+                                    checkPendingActionsBetweenGestures()
+                                }
+                            }
+                            continue
+                        }
+
+                        uhidDragAwaitingRawFingerUp = true
+                        var tempDisabledZone = false
+                        var pressedOk = false
+                        try {
+                            tempDisabledZone = enableZoneNotTouchableAndWaitOnIo("mulai drag $btnLabel")
+                            if (tempDisabledZone &&
+                                !isServiceDestroyed &&
+                                isUhidMouseRoutingActive() &&
+                                ControllerStateController.isRawTouchMouseActive.value &&
+                                ControllerStateController.hasRawTouchFingerDown.value
+                            ) {
+                                pressedOk = ControllerService.setUhidTouchMouseButtonSync(cmd.button, true)
+                                if (pressedOk) {
+                                    activeUhidDragButton = cmd.button
+                                    startUhidDragRawLiftWatcher(cmd.button)
+                                }
+                            }
+                        } finally {
+                            if (!pressedOk) {
+                                withContext(NonCancellable) {
+                                    uhidDragAwaitingRawFingerUp = false
+                                    activeUhidDragButton = 0
+                                    if (tempDisabledZone || zoneDisabledByUhidClickOrDrag) {
+                                        withContext(Dispatchers.Main) {
+                                            restoreUhidClickOrDragZoneTouchable("drag $btnLabel batal/gagal")
+                                        }
+                                    }
+                                    mainHandler.post {
+                                        isMouseButtonHeldInQueue = false
+                                        checkPendingActionsBetweenGestures()
+                                    }
+                                }
+                            }
+                        }
+                        Logger.log("Mouse", "UHID Mouse: drag $btnLabel mulai -> Sukses=$pressedOk")
                     }
 
                     is GestureCommand.UhidMouseDragEnd -> {
@@ -2590,7 +2692,7 @@ class PointerService : Service() {
         } else {
             if (zoneDisabledByMouseTouch) {
                 zoneDisabledByMouseTouch = false
-                if (!zoneDisabledByNoHole) {
+                if (!zoneDisabledByNoHole && !zoneDisabledByUhidClickOrDrag) {
                     applyZoneTouchableOnMain(
                         touchable = true,
                         logTag = "Mouse",
@@ -2605,10 +2707,128 @@ class PointerService : Service() {
         }
     }
 
+    private suspend fun awaitTouchZoneLayoutCommitOnMain(): Boolean {
+        val view = touchZoneView ?: return false
+        if (isServiceDestroyed) return false
+        if (!view.isAttachedToWindow) {
+            delay(24L)
+            return !isServiceDestroyed && touchZoneView === view
+        }
+        val committed = withTimeoutOrNull(120L) {
+            suspendCancellableCoroutine<Boolean> { cont ->
+                val frameCallback = Choreographer.FrameCallback {
+                    if (isServiceDestroyed || touchZoneView !== view) {
+                        if (cont.isActive) cont.resume(false)
+                    } else {
+                        mainHandler.post {
+                            if (cont.isActive) cont.resume(!isServiceDestroyed && touchZoneView === view)
+                        }
+                    }
+                }
+                Choreographer.getInstance().postFrameCallback(frameCallback)
+                cont.invokeOnCancellation {
+                    Choreographer.getInstance().removeFrameCallback(frameCallback)
+                }
+            }
+        }
+        return committed == true && !isServiceDestroyed && touchZoneView === view
+    }
+
+    private suspend fun enableZoneNotTouchableAndWaitOnIo(reason: String): Boolean {
+        val appliedOnMain = withContext(Dispatchers.Main) {
+            if (isServiceDestroyed) return@withContext false
+            val lp = touchZoneLayoutParams ?: return@withContext false
+            if (touchZoneView == null) return@withContext false
+
+            zoneDisabledByUhidClickOrDrag = true
+            applyZoneTouchableOnMain(
+                touchable = false,
+                logTag = "Mouse",
+                logMessage = "Mouse UHID: flag NOT_TOUCHABLE aktif ($reason)"
+            )
+            val flagSet = !isZoneTouchable &&
+                ((lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0)
+            if (!flagSet) {
+                zoneDisabledByUhidClickOrDrag = false
+                return@withContext false
+            }
+            awaitTouchZoneLayoutCommitOnMain()
+        }
+        if (!appliedOnMain || isServiceDestroyed) {
+            withContext(NonCancellable + Dispatchers.Main) {
+                restoreUhidClickOrDragZoneTouchable("batal menerapkan flag ($reason)")
+            }
+            return false
+        }
+        delay(16L)
+        return !isServiceDestroyed
+    }
+
+    private fun restoreUhidClickOrDragZoneTouchable(reason: String) {
+        val wasDisabled = zoneDisabledByUhidClickOrDrag
+        zoneDisabledByUhidClickOrDrag = false
+        if (wasDisabled && !zoneDisabledByMouseTouch && !zoneDisabledByNoHole && !isZoneTouchable) {
+            applyZoneTouchableOnMain(
+                touchable = true,
+                logTag = "Mouse",
+                logMessage = "Mouse UHID: flag NOT_TOUCHABLE dihapus ($reason)"
+            )
+        }
+    }
+
+    private fun shouldStopWaitingForRawFingerUp(): Boolean {
+        return isServiceDestroyed ||
+            !ControllerStateController.hasRawTouchFingerDown.value ||
+            !ControllerStateController.isRawTouchMouseActive.value ||
+            !ControllerStateController.isUhidMouseActive.value ||
+            !ControllerStateController.isControllerOn.value ||
+            ControllerStateController.isEditMode.value ||
+            PointerModeController.mode.value != PointerMode.MOUSE
+    }
+
+    private suspend fun awaitRawFingersUpForUhidClickOrDrag() {
+        while (!shouldStopWaitingForRawFingerUp()) {
+            withTimeoutOrNull(250L) {
+                merge(
+                    ControllerStateController.hasRawTouchFingerDown,
+                    ControllerStateController.isRawTouchMouseActive,
+                    ControllerStateController.isUhidMouseActive,
+                    ControllerStateController.isControllerOn,
+                    ControllerStateController.isEditMode,
+                    PointerModeController.mode
+                ).first {
+                    shouldStopWaitingForRawFingerUp()
+                }
+            }
+        }
+    }
+
+    private fun startUhidDragRawLiftWatcher(button: Int) {
+        uhidDragWatcherJob?.cancel()
+        uhidDragWatcherJob = serviceScope.launch(Dispatchers.IO) {
+            awaitRawFingersUpForUhidClickOrDrag()
+            if (uhidDragAwaitingRawFingerUp) {
+                val normalLift = !ControllerStateController.hasRawTouchFingerDown.value &&
+                    !isServiceDestroyed &&
+                    isUhidMouseRoutingActive() &&
+                    ControllerStateController.isRawTouchMouseActive.value
+                injectionChannel.trySend(
+                    GestureCommand.UhidMouseDragEnd(
+                        button = button,
+                        totalDx = 0f,
+                        totalDy = 0f,
+                        isCancel = !normalLift
+                    )
+                )
+            }
+        }
+    }
+
     private fun restoreZoneTouchableOnCleanup(logIfMouseWasDisabled: Boolean) {
-        val wasMouseDisabled = zoneDisabledByMouseTouch
+        val wasMouseDisabled = zoneDisabledByMouseTouch || zoneDisabledByUhidClickOrDrag
         zoneDisabledByNoHole = false
         zoneDisabledByMouseTouch = false
+        zoneDisabledByUhidClickOrDrag = false
         if (!isZoneTouchable) {
             applyZoneTouchableOnMain(
                 touchable = true,
@@ -2634,7 +2854,7 @@ class PointerService : Service() {
                     logTag = "Pointer",
                     logMessage = "Zona sentuh dinonaktifkan sementara untuk suntikan"
                 )
-            } else if (!zoneDisabledByMouseTouch) {
+            } else if (!zoneDisabledByMouseTouch && !zoneDisabledByUhidClickOrDrag) {
                 applyZoneTouchableOnMain(
                     touchable = true,
                     logTag = "Pointer",
@@ -2964,6 +3184,8 @@ class PointerService : Service() {
 
     private fun isUhidMouseRoutingActive(): Boolean {
         return PointerModeController.mode.value == PointerMode.MOUSE &&
+            ControllerStateController.isControllerOn.value &&
+            !ControllerStateController.isEditMode.value &&
             ControllerStateController.isUhidMouseActive.value
     }
 
@@ -2997,9 +3219,11 @@ class PointerService : Service() {
             var lastUseHardwareCursor: Boolean? = null
             combine(
                 ControllerStateController.isUhidMouseActive,
+                ControllerStateController.isControllerOn,
+                ControllerStateController.isEditMode,
                 PointerModeController.mode
-            ) { uhidActive, mode ->
-                uhidActive && mode == PointerMode.MOUSE
+            ) { uhidActive, controllerOn, editMode, mode ->
+                uhidActive && controllerOn && !editMode && mode == PointerMode.MOUSE
             }.collect { useHardwareCursor ->
                 applyCursorVisibilityForUhidMouse(useHardwareCursor)
                 if (useHardwareCursor) {
@@ -3007,6 +3231,15 @@ class PointerService : Service() {
                         handleMouseTouchZoneTouchable(true, "mouse UHID aktif")
                     }
                 } else {
+                    uhidDragWatcherJob?.cancel()
+                    uhidDragWatcherJob = null
+                    val hadPendingClickOrDrag = uhidDragAwaitingRawFingerUp || zoneDisabledByUhidClickOrDrag
+                    uhidDragAwaitingRawFingerUp = false
+                    if (hadPendingClickOrDrag) {
+                        ControllerService.setUhidTouchMouseButton(MotionEvent.BUTTON_PRIMARY, false)
+                        ControllerService.setUhidTouchMouseButton(MotionEvent.BUTTON_SECONDARY, false)
+                        restoreUhidClickOrDragZoneTouchable("controller/UHID nonaktif")
+                    }
                     touchZoneView?.updatePointerHole(engine.pointerX, engine.pointerY)
                 }
                 if (lastUseHardwareCursor != useHardwareCursor &&
