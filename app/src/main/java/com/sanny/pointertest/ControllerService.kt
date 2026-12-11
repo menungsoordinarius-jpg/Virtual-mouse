@@ -15,8 +15,6 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.util.DisplayMetrics
-import android.view.Display
-import android.view.Surface
 import android.view.WindowManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -115,12 +113,6 @@ class ControllerService : Service() {
             val svc = activeInstance ?: return
             if (svc.isServiceDestroyed) return
             svc.dispatcher.sendMouseWheel(vScroll)
-        }
-
-        fun updateTouchDisplayGeometry(width: Int, height: Int, rotation: Int) {
-            val svc = activeInstance ?: return
-            if (svc.isServiceDestroyed) return
-            svc.dispatcher.updateDisplayGeometry(width, height, rotation)
         }
     }
 
@@ -266,23 +258,18 @@ class ControllerService : Service() {
         val wm = windowManager ?: return
         val w: Int
         val h: Int
-        val rot: Int
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val bounds = wm.maximumWindowMetrics.bounds
             w = bounds.width().coerceAtLeast(1)
             h = bounds.height().coerceAtLeast(1)
-            rot = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
         } else {
             val dm = DisplayMetrics()
             @Suppress("DEPRECATION")
             wm.defaultDisplay.getRealMetrics(dm)
             w = dm.widthPixels.coerceAtLeast(1)
             h = dm.heightPixels.coerceAtLeast(1)
-            @Suppress("DEPRECATION")
-            rot = wm.defaultDisplay.rotation
         }
         overlayManager.updateScreenSize(w, h)
-        dispatcher.updateDisplayGeometry(w, h, rot)
     }
 
     private fun ensureForeground() {

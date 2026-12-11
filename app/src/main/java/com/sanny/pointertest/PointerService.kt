@@ -1097,7 +1097,6 @@ class PointerService : Service() {
         }
 
         updateWindowLayouts()
-        ControllerService.updateTouchDisplayGeometry(screenWidth, screenHeight, lastRotation)
     }
 
     // ==========================================
