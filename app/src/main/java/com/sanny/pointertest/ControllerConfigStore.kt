@@ -90,6 +90,7 @@ object ControllerStateController {
 object ControllerConfigStore {
     private const val PREFS_NAME = "controller_layout_prefs"
     private const val KEY_LAYOUT_JSON = "buttons_layout_json"
+    private const val KEY_JOYSTICKS_JSON = "joysticks_layout_json"
     private const val KEY_CAMERA_SENSITIVITY = "camera_sensitivity"
     private const val KEY_UHID_CLICK_MODE = "uhid_click_mode"
     private const val KEY_UHID_DOUBLE_TAP_WAIT_MS = "uhid_double_tap_wait_ms"
@@ -104,6 +105,9 @@ object ControllerConfigStore {
 
     private val _buttons = MutableStateFlow<List<ControllerButtonConfig>>(emptyList())
     val buttons: StateFlow<List<ControllerButtonConfig>> = _buttons.asStateFlow()
+
+    private val _joysticks = MutableStateFlow<List<ControllerJoystickConfig>>(emptyList())
+    val joysticks: StateFlow<List<ControllerJoystickConfig>> = _joysticks.asStateFlow()
 
     private val _cameraSensitivity = MutableStateFlow(DEFAULT_CAMERA_SENSITIVITY)
     val cameraSensitivity: StateFlow<Float> = _cameraSensitivity.asStateFlow()
@@ -134,6 +138,18 @@ object ControllerConfigStore {
                 saveInternal(context, defaults)
             }
         }
+        val loadedJoysticks = if (prefs.contains(KEY_JOYSTICKS_JSON)) {
+            val rawJoy = prefs.getString(KEY_JOYSTICKS_JSON, "[]") ?: "[]"
+            try {
+                ControllerKeyCatalog.decodeJoystickListFromJson(rawJoy)
+            } catch (t: Throwable) {
+                Logger.log("Controller", "Gagal membaca tata letak joystick: ${t.message}")
+                emptyList()
+            }
+        } else {
+            emptyList()
+        }
+
         val storedSensitivity = prefs.getFloat(KEY_CAMERA_SENSITIVITY, DEFAULT_CAMERA_SENSITIVITY)
         _cameraSensitivity.value = normalizeSensitivity(storedSensitivity)
 
@@ -147,8 +163,15 @@ object ControllerConfigStore {
         _uhidDoubleTapWaitMs.value = normalizeDoubleTapWaitMs(storedWaitMs)
 
         _buttons.value = loaded
+        _joysticks.value = loadedJoysticks
         isInitialized = true
         return loaded
+    }
+
+    @Synchronized
+    fun ensureJoysticksLoaded(context: Context): List<ControllerJoystickConfig> {
+        ensureLoaded(context)
+        return _joysticks.value
     }
 
     fun setCameraSensitivity(context: Context, sensitivity: Float) {
@@ -231,6 +254,58 @@ object ControllerConfigStore {
     private fun saveInternal(context: Context, list: List<ControllerButtonConfig>) {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().putString(KEY_LAYOUT_JSON, ControllerKeyCatalog.encodeListToJson(list)).apply()
+    }
+
+    @Synchronized
+    fun addJoystick(context: Context, config: ControllerJoystickConfig) {
+        val current = ensureJoysticksLoaded(context).toMutableList()
+        current.add(config)
+        commitJoysticks(context, current)
+    }
+
+    @Synchronized
+    fun updateJoystick(context: Context, config: ControllerJoystickConfig) {
+        val current = ensureJoysticksLoaded(context).toMutableList()
+        val idx = current.indexOfFirst { it.id == config.id }
+        if (idx >= 0) {
+            current[idx] = config
+        } else {
+            current.add(config)
+        }
+        commitJoysticks(context, current)
+    }
+
+    @Synchronized
+    fun removeJoystick(context: Context, joystickId: String) {
+        val current = ensureJoysticksLoaded(context).filterNot { it.id == joystickId }
+        commitJoysticks(context, current)
+    }
+
+    @Synchronized
+    fun moveJoystick(context: Context, joystickId: String, xRatio: Float, yRatio: Float) {
+        val current = ensureJoysticksLoaded(context).toMutableList()
+        val idx = current.indexOfFirst { it.id == joystickId }
+        if (idx >= 0) {
+            val item = current[idx]
+            val clampedX = xRatio.coerceIn(0f, 1f)
+            val clampedY = yRatio.coerceIn(0f, 1f)
+            current[idx] = if (item.mode == ControllerJoystickMode.FLOATING) {
+                item.copy(areaXRatio = clampedX, areaYRatio = clampedY)
+            } else {
+                item.copy(xRatio = clampedX, yRatio = clampedY)
+            }
+            commitJoysticks(context, current)
+        }
+    }
+
+    private fun commitJoysticks(context: Context, updated: List<ControllerJoystickConfig>) {
+        _joysticks.value = updated
+        saveJoysticksInternal(context, updated)
+    }
+
+    private fun saveJoysticksInternal(context: Context, list: List<ControllerJoystickConfig>) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putString(KEY_JOYSTICKS_JSON, ControllerKeyCatalog.encodeJoystickListToJson(list)).apply()
     }
 
     private fun defaultStarterButtons(): List<ControllerButtonConfig> {

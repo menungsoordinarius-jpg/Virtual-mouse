@@ -8,6 +8,7 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
+import android.view.inputmethod.InputMethodManager
 import java.util.UUID
 
 class ControllerOverlayManager(
@@ -21,7 +22,19 @@ class ControllerOverlayManager(
         val wm: WindowManager
     )
 
+    private data class AttachedJoystick(
+        val view: ControllerJoystickView,
+        val lp: WindowManager.LayoutParams,
+        val wm: WindowManager
+    )
+
+    private enum class SelectedElementType {
+        BUTTON,
+        JOYSTICK
+    }
+
     private val attachedButtons = LinkedHashMap<String, AttachedButton>()
+    private val attachedJoysticks = LinkedHashMap<String, AttachedJoystick>()
     private var toolbarView: View? = null
     private var toolbarLp: WindowManager.LayoutParams? = null
     private var toolbarWm: WindowManager? = null
@@ -29,12 +42,15 @@ class ControllerOverlayManager(
 
     private var configPanelView: View? = null
     private var configPanelWm: WindowManager? = null
+    private var addChooserView: View? = null
+    private var addChooserWm: WindowManager? = null
 
     private var screenWidth = 1080
     private var screenHeight = 2400
     private var isEditMode = false
     private var isShown = false
     private var selectedButtonId: String? = null
+    private var selectedElementType: SelectedElementType? = null
 
     fun updateScreenSize(width: Int, height: Int) {
         screenWidth = width.coerceAtLeast(1)
@@ -42,6 +58,7 @@ class ControllerOverlayManager(
         dispatcher.updateScreenSize(screenWidth, screenHeight)
         if (isShown) {
             syncButtons(ControllerConfigStore.ensureLoaded(context))
+            syncJoysticks(ControllerConfigStore.ensureJoysticksLoaded(context))
             clampToolbarPosition()
         }
     }
@@ -50,11 +67,17 @@ class ControllerOverlayManager(
         isEditMode = editMode
         isShown = true
         if (!editMode) {
+            closeAddChooser()
             closeConfigPanel()
             selectedButtonId = null
+            selectedElementType = null
+        } else {
+            resetAllJoysticksVisuals()
         }
         val list = ControllerConfigStore.ensureLoaded(context)
+        val joysticks = ControllerConfigStore.ensureJoysticksLoaded(context)
         syncButtons(list)
+        syncJoysticks(joysticks)
         if (editMode) {
             attachToolbarIfNeeded()
         } else {
@@ -66,25 +89,52 @@ class ControllerOverlayManager(
         isShown = false
         isEditMode = false
         selectedButtonId = null
+        selectedElementType = null
+        closeAddChooser()
         closeConfigPanel()
         removeToolbar()
         removeAllButtonViews()
+        removeAllJoystickViews()
+        dispatcher.releaseAllJoystickKeys()
         ControllerStateController.setControllerButtonRects(emptyList())
+    }
+
+    fun resetAllJoysticksVisuals() {
+        for (attached in attachedJoysticks.values) {
+            attached.view.resetState()
+        }
+        dispatcher.releaseAllJoystickKeys()
     }
 
     fun reattachOverlaysToFront() {
         if (!isShown) return
         val wasConfigOpenForId = if (configPanelView != null) selectedButtonId else null
+        val wasConfigType = if (configPanelView != null) selectedElementType else null
+        closeAddChooser()
         closeConfigPanel()
         removeToolbar()
         removeAllButtonViews()
+        removeAllJoystickViews()
         syncButtons(ControllerConfigStore.ensureLoaded(context))
+        syncJoysticks(ControllerConfigStore.ensureJoysticksLoaded(context))
         if (isEditMode) {
             attachToolbarIfNeeded()
             if (wasConfigOpenForId != null) {
-                val btn = ControllerConfigStore.ensureLoaded(context).firstOrNull { it.id == wasConfigOpenForId }
-                if (btn != null) {
-                    openConfigPanel(btn)
+                when (wasConfigType) {
+                    SelectedElementType.JOYSTICK -> {
+                        val joy = ControllerConfigStore.ensureJoysticksLoaded(context)
+                            .firstOrNull { it.id == wasConfigOpenForId }
+                        if (joy != null) {
+                            openJoystickConfigPanel(joy)
+                        }
+                    }
+                    else -> {
+                        val btn = ControllerConfigStore.ensureLoaded(context)
+                            .firstOrNull { it.id == wasConfigOpenForId }
+                        if (btn != null) {
+                            openConfigPanel(btn)
+                        }
+                    }
                 }
             }
         }
@@ -93,6 +143,11 @@ class ControllerOverlayManager(
     fun onButtonsChanged(list: List<ControllerButtonConfig>) {
         if (!isShown) return
         syncButtons(list)
+    }
+
+    fun onJoysticksChanged(list: List<ControllerJoystickConfig>) {
+        if (!isShown) return
+        syncJoysticks(list)
     }
 
     private fun resolveTarget(): Pair<WindowManager?, Int> {
@@ -134,8 +189,12 @@ class ControllerOverlayManager(
             }
         }
 
-        if (selectedButtonId != null && selectedButtonId !in desiredIds) {
+        if (selectedElementType == SelectedElementType.BUTTON &&
+            selectedButtonId != null &&
+            selectedButtonId !in desiredIds
+        ) {
             selectedButtonId = null
+            selectedElementType = null
             closeConfigPanel()
         }
 
@@ -145,7 +204,9 @@ class ControllerOverlayManager(
             val maxY = (screenHeight - sizePx).coerceAtLeast(0)
             val targetX = (cfg.xRatio * maxX).toInt().coerceIn(0, maxX)
             val targetY = (cfg.yRatio * maxY).toInt().coerceIn(0, maxY)
-            val isSelected = isEditMode && (cfg.id == selectedButtonId)
+            val isSelected = isEditMode &&
+                selectedElementType == SelectedElementType.BUTTON &&
+                (cfg.id == selectedButtonId)
 
             val existing = attachedButtons[cfg.id]
             if (existing != null && existing.wm === wm && existing.lp.type == layoutFlag) {
@@ -198,13 +259,122 @@ class ControllerOverlayManager(
         publishButtonRects()
     }
 
+    private fun syncJoysticks(list: List<ControllerJoystickConfig>) {
+        val (targetWm, layoutFlag) = resolveTarget()
+        val wm = targetWm ?: return
+
+        val desiredIds = list.map { it.id }.toSet()
+        val toRemove = attachedJoysticks.keys.filter { it !in desiredIds }
+        for (id in toRemove) {
+            attachedJoysticks.remove(id)?.let { attached ->
+                attached.view.resetState()
+                dispatcher.releaseJoystick(id)
+                try {
+                    attached.wm.removeView(attached.view)
+                } catch (_: Throwable) {}
+            }
+        }
+
+        if (selectedElementType == SelectedElementType.JOYSTICK &&
+            selectedButtonId != null &&
+            selectedButtonId !in desiredIds
+        ) {
+            selectedButtonId = null
+            selectedElementType = null
+            closeConfigPanel()
+        }
+
+        for (cfg in list) {
+            val winW: Int
+            val winH: Int
+            val targetX: Int
+            val targetY: Int
+
+            if (cfg.mode == ControllerJoystickMode.FLOATING) {
+                winW = dpToPx(cfg.areaWidthDp).coerceAtMost(screenWidth)
+                winH = dpToPx(cfg.areaHeightDp).coerceAtMost(screenHeight)
+                val maxX = (screenWidth - winW).coerceAtLeast(0)
+                val maxY = (screenHeight - winH).coerceAtLeast(0)
+                targetX = (cfg.areaXRatio * maxX).toInt().coerceIn(0, maxX)
+                targetY = (cfg.areaYRatio * maxY).toInt().coerceIn(0, maxY)
+            } else {
+                winW = dpToPx(cfg.sizeDp).coerceAtMost(screenWidth)
+                winH = dpToPx(cfg.sizeDp).coerceAtMost(screenHeight)
+                val maxX = (screenWidth - winW).coerceAtLeast(0)
+                val maxY = (screenHeight - winH).coerceAtLeast(0)
+                targetX = (cfg.xRatio * maxX).toInt().coerceIn(0, maxX)
+                targetY = (cfg.yRatio * maxY).toInt().coerceIn(0, maxY)
+            }
+
+            val isSelected = isEditMode &&
+                selectedElementType == SelectedElementType.JOYSTICK &&
+                (cfg.id == selectedButtonId)
+
+            val existing = attachedJoysticks[cfg.id]
+            if (existing != null && existing.wm === wm && existing.lp.type == layoutFlag) {
+                existing.view.updateConfig(cfg, isEditMode, isSelected)
+                if (existing.lp.width != winW ||
+                    existing.lp.height != winH ||
+                    existing.lp.x != targetX ||
+                    existing.lp.y != targetY
+                ) {
+                    existing.lp.width = winW
+                    existing.lp.height = winH
+                    existing.lp.x = targetX
+                    existing.lp.y = targetY
+                    try {
+                        existing.wm.updateViewLayout(existing.view, existing.lp)
+                    } catch (_: Throwable) {}
+                }
+            } else {
+                if (existing != null) {
+                    existing.view.resetState()
+                    dispatcher.releaseJoystick(cfg.id)
+                    try {
+                        existing.wm.removeView(existing.view)
+                    } catch (_: Throwable) {}
+                    attachedJoysticks.remove(cfg.id)
+                }
+
+                val view = createJoystickView(cfg, isSelected)
+                val lp = WindowManager.LayoutParams(
+                    winW,
+                    winH,
+                    layoutFlag,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        WindowManager.LayoutParams.FLAG_SPLIT_TOUCH or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                    PixelFormat.TRANSLUCENT
+                ).apply {
+                    gravity = Gravity.TOP or Gravity.START
+                    x = targetX
+                    y = targetY
+                }
+                try {
+                    wm.addView(view, lp)
+                    attachedJoysticks[cfg.id] = AttachedJoystick(view, lp, wm)
+                } catch (t: Throwable) {
+                    Logger.log("Controller", "Gagal memasang joystick WASD: ${t.message}")
+                }
+            }
+        }
+
+        toolbarSelectionUpdater?.invoke(selectedButtonId != null)
+        publishButtonRects()
+    }
+
     private fun publishButtonRects() {
         if (!isShown || isEditMode) {
             ControllerStateController.setControllerButtonRects(emptyList())
             return
         }
-        val rects = ArrayList<Rect>(attachedButtons.size)
+        val rects = ArrayList<Rect>(attachedButtons.size + attachedJoysticks.size)
         for (attached in attachedButtons.values) {
+            val lp = attached.lp
+            rects.add(Rect(lp.x, lp.y, lp.x + lp.width, lp.y + lp.height))
+        }
+        for (attached in attachedJoysticks.values) {
             val lp = attached.lp
             rects.add(Rect(lp.x, lp.y, lp.x + lp.width, lp.y + lp.height))
         }
@@ -224,8 +394,10 @@ class ControllerOverlayManager(
                 dispatcher.onButtonReleased(buttonId)
             }
             onEditTap = { tappedConfig ->
-                val wasAlreadySelected = (selectedButtonId == tappedConfig.id)
+                val wasAlreadySelected =
+                    (selectedElementType == SelectedElementType.BUTTON && selectedButtonId == tappedConfig.id)
                 selectedButtonId = tappedConfig.id
+                selectedElementType = SelectedElementType.BUTTON
                 refreshButtonSelectionVisuals()
                 toolbarSelectionUpdater?.invoke(true)
                 if (wasAlreadySelected || configPanelView != null) {
@@ -252,7 +424,56 @@ class ControllerOverlayManager(
                     val newXRatio = (attached.lp.x.toFloat() / maxX.toFloat()).coerceIn(0f, 1f)
                     val newYRatio = (attached.lp.y.toFloat() / maxY.toFloat()).coerceIn(0f, 1f)
                     selectedButtonId = buttonId
+                    selectedElementType = SelectedElementType.BUTTON
                     ControllerConfigStore.moveButton(context, buttonId, newXRatio, newYRatio)
+                    toolbarSelectionUpdater?.invoke(true)
+                }
+            }
+        }
+    }
+
+    private fun createJoystickView(
+        cfg: ControllerJoystickConfig,
+        isSelected: Boolean
+    ): ControllerJoystickView {
+        return ControllerJoystickView(context, cfg).apply {
+            updateConfig(cfg, isEditMode, isSelected)
+            onDirectionChanged = { joyId, direction ->
+                dispatcher.onJoystickDirectionChanged(joyId, direction)
+            }
+            onEditTap = { tappedConfig ->
+                val wasAlreadySelected =
+                    (selectedElementType == SelectedElementType.JOYSTICK && selectedButtonId == tappedConfig.id)
+                selectedButtonId = tappedConfig.id
+                selectedElementType = SelectedElementType.JOYSTICK
+                refreshButtonSelectionVisuals()
+                toolbarSelectionUpdater?.invoke(true)
+                if (wasAlreadySelected || configPanelView != null) {
+                    openJoystickConfigPanel(tappedConfig)
+                }
+            }
+            onEditDragMove = { joyId, dx, dy ->
+                val attached = attachedJoysticks[joyId]
+                if (attached != null) {
+                    val maxX = (screenWidth - attached.lp.width).coerceAtLeast(0)
+                    val maxY = (screenHeight - attached.lp.height).coerceAtLeast(0)
+                    attached.lp.x = (attached.lp.x + dx.toInt()).coerceIn(0, maxX)
+                    attached.lp.y = (attached.lp.y + dy.toInt()).coerceIn(0, maxY)
+                    try {
+                        attached.wm.updateViewLayout(attached.view, attached.lp)
+                    } catch (_: Throwable) {}
+                }
+            }
+            onEditDragEnd = { joyId ->
+                val attached = attachedJoysticks[joyId]
+                if (attached != null) {
+                    val maxX = (screenWidth - attached.lp.width).coerceAtLeast(1)
+                    val maxY = (screenHeight - attached.lp.height).coerceAtLeast(1)
+                    val newXRatio = (attached.lp.x.toFloat() / maxX.toFloat()).coerceIn(0f, 1f)
+                    val newYRatio = (attached.lp.y.toFloat() / maxY.toFloat()).coerceIn(0f, 1f)
+                    selectedButtonId = joyId
+                    selectedElementType = SelectedElementType.JOYSTICK
+                    ControllerConfigStore.moveJoystick(context, joyId, newXRatio, newYRatio)
                     toolbarSelectionUpdater?.invoke(true)
                 }
             }
@@ -264,7 +485,14 @@ class ControllerOverlayManager(
             attached.view.updateConfig(
                 attached.view.config,
                 isEditMode,
-                isEditMode && id == selectedButtonId
+                isEditMode && selectedElementType == SelectedElementType.BUTTON && id == selectedButtonId
+            )
+        }
+        for ((id, attached) in attachedJoysticks) {
+            attached.view.updateConfig(
+                attached.view.config,
+                isEditMode,
+                isEditMode && selectedElementType == SelectedElementType.JOYSTICK && id == selectedButtonId
             )
         }
     }
@@ -280,31 +508,32 @@ class ControllerOverlayManager(
         val (view, selectionUpdater) = ControllerEditorPanelView.createToolbarView(
             baseContext = context,
             onAddClicked = {
-                val newConfig = ControllerButtonConfig(
-                    id = UUID.randomUUID().toString(),
-                    label = "W",
-                    xRatio = 0.5f,
-                    yRatio = 0.5f,
-                    sizeDp = ControllerButtonConfig.DEFAULT_SIZE_DP,
-                    alphaPercent = ControllerButtonConfig.DEFAULT_ALPHA_PERCENT,
-                    actionType = ControllerActionType.KEYBOARD,
-                    keyCode = KeyEvent.KEYCODE_W
-                )
-                selectedButtonId = newConfig.id
-                ControllerConfigStore.addButton(context, newConfig)
-                openConfigPanel(newConfig)
+                openAddElementChooser()
             },
             onConfigClicked = {
                 val id = selectedButtonId ?: return@createToolbarView
-                val btn = ControllerConfigStore.ensureLoaded(context).firstOrNull { it.id == id }
-                    ?: return@createToolbarView
-                openConfigPanel(btn)
+                if (selectedElementType == SelectedElementType.JOYSTICK) {
+                    val joy = ControllerConfigStore.ensureJoysticksLoaded(context)
+                        .firstOrNull { it.id == id } ?: return@createToolbarView
+                    openJoystickConfigPanel(joy)
+                } else {
+                    val btn = ControllerConfigStore.ensureLoaded(context)
+                        .firstOrNull { it.id == id } ?: return@createToolbarView
+                    openConfigPanel(btn)
+                }
             },
             onDeleteClicked = {
                 val id = selectedButtonId ?: return@createToolbarView
+                val type = selectedElementType
                 closeConfigPanel()
                 selectedButtonId = null
-                ControllerConfigStore.removeButton(context, id)
+                selectedElementType = null
+                if (type == SelectedElementType.JOYSTICK) {
+                    dispatcher.releaseJoystick(id)
+                    ControllerConfigStore.removeJoystick(context, id)
+                } else {
+                    ControllerConfigStore.removeButton(context, id)
+                }
             },
             onDoneClicked = {
                 ControllerService.exitEditMode(context)
@@ -348,6 +577,78 @@ class ControllerOverlayManager(
         }
     }
 
+    private fun openAddElementChooser() {
+        closeAddChooser()
+        closeConfigPanel()
+        val (targetWm, layoutFlag) = resolveTarget()
+        val wm = targetWm ?: return
+
+        val chooser = ControllerEditorPanelView.createAddElementChooserPanel(
+            baseContext = context,
+            onAddButton = {
+                closeAddChooser()
+                val newConfig = ControllerButtonConfig(
+                    id = UUID.randomUUID().toString(),
+                    label = "W",
+                    xRatio = 0.5f,
+                    yRatio = 0.5f,
+                    sizeDp = ControllerButtonConfig.DEFAULT_SIZE_DP,
+                    alphaPercent = ControllerButtonConfig.DEFAULT_ALPHA_PERCENT,
+                    actionType = ControllerActionType.KEYBOARD,
+                    keyCode = KeyEvent.KEYCODE_W
+                )
+                selectedButtonId = newConfig.id
+                selectedElementType = SelectedElementType.BUTTON
+                ControllerConfigStore.addButton(context, newConfig)
+                openConfigPanel(newConfig)
+            },
+            onAddJoystick = {
+                closeAddChooser()
+                val newJoystick = ControllerJoystickConfig(
+                    id = UUID.randomUUID().toString()
+                )
+                selectedButtonId = newJoystick.id
+                selectedElementType = SelectedElementType.JOYSTICK
+                ControllerConfigStore.addJoystick(context, newJoystick)
+                openJoystickConfigPanel(newJoystick)
+            },
+            onCancel = {
+                closeAddChooser()
+            }
+        )
+
+        val panelWidth = dpToPx(270).coerceAtMost((screenWidth * 0.85f).toInt())
+        val lp = WindowManager.LayoutParams(
+            panelWidth,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            layoutFlag,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.CENTER
+        }
+
+        try {
+            wm.addView(chooser, lp)
+            addChooserView = chooser
+            addChooserWm = wm
+        } catch (t: Throwable) {
+            Logger.log("Controller", "Gagal membuka pemilih elemen controller: ${t.message}")
+        }
+    }
+
+    private fun closeAddChooser() {
+        val view = addChooserView ?: return
+        val wm = addChooserWm
+        addChooserView = null
+        addChooserWm = null
+        try {
+            wm?.removeView(view)
+        } catch (_: Throwable) {}
+    }
+
     private fun clampToolbarPosition() {
         val lp = toolbarLp ?: return
         val tv = toolbarView ?: return
@@ -362,6 +663,7 @@ class ControllerOverlayManager(
     }
 
     private fun openConfigPanel(config: ControllerButtonConfig) {
+        closeAddChooser()
         closeConfigPanel()
         val (targetWm, layoutFlag) = resolveTarget()
         val wm = targetWm ?: return
@@ -375,6 +677,7 @@ class ControllerOverlayManager(
             onDelete = { id ->
                 closeConfigPanel()
                 selectedButtonId = null
+                selectedElementType = null
                 ControllerConfigStore.removeButton(context, id)
             },
             onClose = {
@@ -416,11 +719,74 @@ class ControllerOverlayManager(
         }
     }
 
+    private fun openJoystickConfigPanel(config: ControllerJoystickConfig) {
+        closeAddChooser()
+        closeConfigPanel()
+        val (targetWm, layoutFlag) = resolveTarget()
+        val wm = targetWm ?: return
+
+        val panel = ControllerEditorPanelView.createJoystickConfigPanel(
+            baseContext = context,
+            initialConfig = config,
+            onConfigChanged = { updated ->
+                ControllerConfigStore.updateJoystick(context, updated)
+            },
+            onDelete = { id ->
+                closeConfigPanel()
+                selectedButtonId = null
+                selectedElementType = null
+                dispatcher.releaseJoystick(id)
+                ControllerConfigStore.removeJoystick(context, id)
+            },
+            onClose = {
+                closeConfigPanel()
+            }
+        )
+
+        val panelWidth = dpToPx(320).coerceAtMost((screenWidth * 0.92f).toInt())
+        val maxHeight = (screenHeight * 0.78f).toInt().coerceAtLeast(dpToPx(260))
+
+        // Tanpa FLAG_NOT_FOCUSABLE agar kolom angka custom bisa fokus & membuka keyboard angka
+        val lp = WindowManager.LayoutParams(
+            panelWidth,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            layoutFlag,
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.CENTER
+            height = WindowManager.LayoutParams.WRAP_CONTENT
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
+        }
+
+        panel.measure(
+            View.MeasureSpec.makeMeasureSpec(panelWidth, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(maxHeight, View.MeasureSpec.AT_MOST)
+        )
+        if (panel.measuredHeight > maxHeight) {
+            lp.height = maxHeight
+        }
+
+        try {
+            wm.addView(panel, lp)
+            configPanelView = panel
+            configPanelWm = wm
+        } catch (t: Throwable) {
+            Logger.log("Controller", "Gagal membuka panel atur joystick: ${t.message}")
+        }
+    }
+
     private fun closeConfigPanel() {
         val view = configPanelView ?: return
         val wm = configPanelWm
         configPanelView = null
         configPanelWm = null
+        try {
+            val imm = context.getSystemService(InputMethodManager::class.java)
+            imm?.hideSoftInputFromWindow(view.windowToken, 0)
+        } catch (_: Throwable) {}
         try {
             wm?.removeView(view)
         } catch (_: Throwable) {}
@@ -445,5 +811,16 @@ class ControllerOverlayManager(
             } catch (_: Throwable) {}
         }
         attachedButtons.clear()
+    }
+
+    private fun removeAllJoystickViews() {
+        for ((id, attached) in attachedJoysticks) {
+            attached.view.resetState()
+            dispatcher.releaseJoystick(id)
+            try {
+                attached.wm.removeView(attached.view)
+            } catch (_: Throwable) {}
+        }
+        attachedJoysticks.clear()
     }
 }

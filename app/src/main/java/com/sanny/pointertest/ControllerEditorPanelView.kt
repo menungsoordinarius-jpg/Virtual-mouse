@@ -4,15 +4,21 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.text.Editable
+import android.text.InputType
+import android.text.TextWatcher
 import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
@@ -427,6 +433,447 @@ object ControllerEditorPanelView {
         footer.addView(
             btnClose,
             LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginStart = dp(6) }
+        )
+        root.addView(footer)
+
+        scroll.addView(root)
+        card.addView(scroll)
+        isBinding = false
+        return card
+    }
+
+    fun createAddElementChooserPanel(
+        baseContext: Context,
+        onAddButton: () -> Unit,
+        onAddJoystick: () -> Unit,
+        onCancel: () -> Unit
+    ): View {
+        val ctx = ContextThemeWrapper(baseContext, R.style.Theme_PointerTest)
+        val density = ctx.resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * density).toInt()
+
+        val card = MaterialCardView(ctx).apply {
+            radius = dp(20).toFloat()
+            cardElevation = dp(8).toFloat()
+            setCardBackgroundColor(Color.parseColor("#F51C1C1E"))
+            strokeWidth = dp(1)
+            strokeColor = Color.parseColor("#55FFFFFF")
+        }
+
+        val root = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+
+        val title = TextView(ctx).apply {
+            text = "Tambah Elemen Controller"
+            setTextColor(Color.WHITE)
+            textSize = 15f
+            paint.isFakeBoldText = true
+            setPadding(0, 0, 0, dp(10))
+        }
+        root.addView(title)
+
+        fun makeChoiceButton(label: String, bgHex: String, onClick: () -> Unit): Button {
+            return Button(ctx).apply {
+                text = label
+                textSize = 13f
+                isAllCaps = false
+                setTextColor(Color.WHITE)
+                minHeight = dp(48)
+                minimumHeight = dp(48)
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(12).toFloat()
+                    setColor(Color.parseColor(bgHex))
+                }
+                setOnClickListener { onClick() }
+            }
+        }
+
+        val btnAddButton = makeChoiceButton("+ Tombol (Keyboard / Klik)", "#3E91FF", onAddButton)
+        root.addView(
+            btnAddButton,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(8)
+            }
+        )
+
+        val btnAddJoystick = makeChoiceButton("+ Joystick WASD", "#0284C7", onAddJoystick)
+        root.addView(
+            btnAddJoystick,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(10)
+            }
+        )
+
+        val btnCancel = makeChoiceButton("Batal", "#2C2C2E", onCancel)
+        root.addView(
+            btnCancel,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        )
+
+        card.addView(root)
+        return card
+    }
+
+    fun createJoystickConfigPanel(
+        baseContext: Context,
+        initialConfig: ControllerJoystickConfig,
+        onConfigChanged: (ControllerJoystickConfig) -> Unit,
+        onDelete: (String) -> Unit,
+        onClose: () -> Unit
+    ): View {
+        val ctx = ContextThemeWrapper(baseContext, R.style.Theme_PointerTest)
+        val density = ctx.resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * density).toInt()
+
+        var working = initialConfig
+        var isBinding = true
+        val finalizePendingEdits = ArrayList<() -> Unit>()
+
+        val card = MaterialCardView(ctx).apply {
+            radius = dp(22).toFloat()
+            cardElevation = dp(8).toFloat()
+            setCardBackgroundColor(Color.parseColor("#F51C1C1E"))
+            strokeWidth = dp(1)
+            strokeColor = Color.parseColor("#55FFFFFF")
+        }
+
+        val scroll = ScrollView(ctx)
+        val root = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+
+        val tvHeader = TextView(ctx).apply {
+            text = "Atur Joystick WASD"
+            setTextColor(Color.WHITE)
+            textSize = 15f
+            paint.isFakeBoldText = true
+        }
+        root.addView(tvHeader)
+
+        fun hideKeyboard(v: View) {
+            try {
+                val imm = ctx.getSystemService(InputMethodManager::class.java)
+                imm?.hideSoftInputFromWindow(v.windowToken, 0)
+            } catch (_: Throwable) {}
+        }
+
+        fun updateWorking(updated: ControllerJoystickConfig) {
+            working = updated
+            onConfigChanged(updated)
+        }
+
+        // Mode Joystick: Tetap vs Mengambang
+        val tvModeLabel = TextView(ctx).apply {
+            text = "Mode Joystick"
+            setTextColor(Color.parseColor("#B0B0B5"))
+            textSize = 12f
+            setPadding(0, dp(10), 0, dp(4))
+        }
+        root.addView(tvModeLabel)
+
+        val modeRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        val modeButtons = mutableMapOf<ControllerJoystickMode, Button>()
+        val floatingAreaSection = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        fun refreshModeUi() {
+            for ((m, b) in modeButtons) {
+                val active = (m == working.mode)
+                b.background = GradientDrawable().apply {
+                    cornerRadius = dp(12).toFloat()
+                    setColor(Color.parseColor(if (active) "#3E91FF" else "#2C2C2E"))
+                }
+            }
+            floatingAreaSection.visibility =
+                if (working.mode == ControllerJoystickMode.FLOATING) View.VISIBLE else View.GONE
+        }
+
+        val modeEntries = listOf(
+            ControllerJoystickMode.FIXED to "Tetap",
+            ControllerJoystickMode.FLOATING to "Mengambang"
+        )
+        for ((mode, title) in modeEntries) {
+            val btn = Button(ctx).apply {
+                text = title
+                textSize = 12f
+                isAllCaps = false
+                setTextColor(Color.WHITE)
+                minHeight = dp(40)
+                minimumHeight = dp(40)
+                setOnClickListener {
+                    if (!isBinding && working.mode != mode) {
+                        updateWorking(working.copy(mode = mode))
+                        refreshModeUi()
+                    }
+                }
+            }
+            modeButtons[mode] = btn
+            modeRow.addView(
+                btn,
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = dp(4)
+                }
+            )
+        }
+        root.addView(modeRow)
+
+        fun addNumericSliderControl(
+            parent: LinearLayout,
+            label: String,
+            unit: String,
+            minVal: Int,
+            maxVal: Int,
+            initialVal: Int,
+            onValueChanged: (Int) -> Unit
+        ) {
+            val headerRow = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(10), 0, dp(2))
+            }
+            val tvTitle = TextView(ctx).apply {
+                text = label
+                setTextColor(Color.WHITE)
+                textSize = 12f
+            }
+            headerRow.addView(
+                tvTitle,
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            )
+
+            var isSyncing = false
+            lateinit var seekBar: SeekBar
+            val etNumber = EditText(ctx).apply {
+                inputType = InputType.TYPE_CLASS_NUMBER
+                imeOptions = EditorInfo.IME_ACTION_DONE
+                setText(initialVal.toString())
+                setTextColor(Color.WHITE)
+                setHintTextColor(Color.parseColor("#88FFFFFF"))
+                textSize = 13f
+                gravity = Gravity.CENTER
+                setSelectAllOnFocus(true)
+                minWidth = dp(64)
+                minHeight = dp(38)
+                setPadding(dp(8), dp(4), dp(8), dp(4))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(8).toFloat()
+                    setColor(Color.parseColor("#2C2C2E"))
+                    setStroke(dp(1), Color.parseColor("#44FFFFFF"))
+                }
+            }
+
+            fun commitFieldValue() {
+                val parsed = etNumber.text?.toString()?.trim()?.toIntOrNull()
+                val clamped = (parsed ?: minVal).coerceIn(minVal, maxVal)
+                isSyncing = true
+                if (etNumber.text?.toString() != clamped.toString()) {
+                    etNumber.setText(clamped.toString())
+                    etNumber.setSelection(etNumber.text.length)
+                }
+                seekBar.progress = clamped - minVal
+                isSyncing = false
+                if (!isBinding) {
+                    onValueChanged(clamped)
+                }
+            }
+            finalizePendingEdits.add(::commitFieldValue)
+
+            etNumber.setOnEditorActionListener { v, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_DONE) {
+                    commitFieldValue()
+                    v.clearFocus()
+                    hideKeyboard(v)
+                    true
+                } else {
+                    false
+                }
+            }
+            etNumber.setOnFocusChangeListener { _, hasFocus ->
+                if (!hasFocus) {
+                    commitFieldValue()
+                }
+            }
+            etNumber.addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                override fun afterTextChanged(s: Editable?) {
+                    if (isSyncing || isBinding) return
+                    val parsed = s?.toString()?.trim()?.toIntOrNull() ?: return
+                    if (parsed in minVal..maxVal) {
+                        isSyncing = true
+                        seekBar.progress = parsed - minVal
+                        isSyncing = false
+                        onValueChanged(parsed)
+                    }
+                }
+            })
+
+            headerRow.addView(
+                etNumber,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    marginEnd = dp(4)
+                }
+            )
+            val tvUnit = TextView(ctx).apply {
+                text = unit
+                setTextColor(Color.parseColor("#B0B0B5"))
+                textSize = 12f
+            }
+            headerRow.addView(tvUnit)
+            parent.addView(headerRow)
+
+            seekBar = SeekBar(ctx).apply {
+                max = (maxVal - minVal).coerceAtLeast(1)
+                progress = (initialVal - minVal).coerceIn(0, max)
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(sb: SeekBar?, prog: Int, fromUser: Boolean) {
+                        if (!fromUser || isSyncing || isBinding) return
+                        val newVal = minVal + prog
+                        isSyncing = true
+                        etNumber.setText(newVal.toString())
+                        etNumber.setSelection(etNumber.text.length)
+                        isSyncing = false
+                        onValueChanged(newVal)
+                    }
+
+                    override fun onStartTrackingTouch(sb: SeekBar?) {}
+                    override fun onStopTrackingTouch(sb: SeekBar?) {}
+                })
+            }
+            parent.addView(seekBar)
+        }
+
+        // Zona Mati (default 20%)
+        addNumericSliderControl(
+            parent = root,
+            label = "Zona Mati",
+            unit = "%",
+            minVal = ControllerJoystickConfig.MIN_DEADZONE_PERCENT,
+            maxVal = ControllerJoystickConfig.MAX_DEADZONE_PERCENT,
+            initialVal = working.deadzonePercent
+        ) { v ->
+            updateWorking(working.copy(deadzonePercent = v))
+        }
+
+        // Ukuran Joystick (kolom angka custom)
+        addNumericSliderControl(
+            parent = root,
+            label = "Ukuran Joystick",
+            unit = "dp",
+            minVal = ControllerJoystickConfig.MIN_SIZE_DP,
+            maxVal = ControllerJoystickConfig.MAX_SIZE_DP,
+            initialVal = working.sizeDp
+        ) { v ->
+            updateWorking(working.copy(sizeDp = v))
+        }
+
+        // Transparansi (kolom angka custom)
+        addNumericSliderControl(
+            parent = root,
+            label = "Transparansi (Opasitas)",
+            unit = "%",
+            minVal = ControllerJoystickConfig.MIN_ALPHA_PERCENT,
+            maxVal = ControllerJoystickConfig.MAX_ALPHA_PERCENT,
+            initialVal = working.alphaPercent
+        ) { v ->
+            updateWorking(working.copy(alphaPercent = v))
+        }
+
+        // Pengaturan Ukuran Area Sentuh Mengambang
+        val tvAreaTitle = TextView(ctx).apply {
+            text = "Ukuran Area Sentuh Mengambang"
+            setTextColor(Color.parseColor("#B0B0B5"))
+            textSize = 12f
+            setPadding(0, dp(10), 0, 0)
+        }
+        floatingAreaSection.addView(tvAreaTitle)
+
+        addNumericSliderControl(
+            parent = floatingAreaSection,
+            label = "Lebar Area",
+            unit = "dp",
+            minVal = ControllerJoystickConfig.MIN_AREA_SIZE_DP,
+            maxVal = ControllerJoystickConfig.MAX_AREA_SIZE_DP,
+            initialVal = working.areaWidthDp
+        ) { v ->
+            updateWorking(working.copy(areaWidthDp = v))
+        }
+
+        addNumericSliderControl(
+            parent = floatingAreaSection,
+            label = "Tinggi Area",
+            unit = "dp",
+            minVal = ControllerJoystickConfig.MIN_AREA_SIZE_DP,
+            maxVal = ControllerJoystickConfig.MAX_AREA_SIZE_DP,
+            initialVal = working.areaHeightDp
+        ) { v ->
+            updateWorking(working.copy(areaHeightDp = v))
+        }
+        root.addView(floatingAreaSection)
+        refreshModeUi()
+
+        // Opsi sentuh joystick menyentuh ujung = tahan terus
+        val cbEdgeLock = CheckBox(ctx).apply {
+            text = "Sentuh joystick menyentuh ujung = tahan terus"
+            setTextColor(Color.WHITE)
+            textSize = 12f
+            isChecked = working.edgeLockEnabled
+            setPadding(0, dp(8), 0, dp(4))
+            setOnCheckedChangeListener { _, checked ->
+                if (!isBinding) {
+                    updateWorking(working.copy(edgeLockEnabled = checked))
+                }
+            }
+        }
+        root.addView(cbEdgeLock)
+
+        // Tombol Bawah: Hapus & Tutup
+        val footer = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(10), 0, 0)
+        }
+        val btnDelete = Button(ctx).apply {
+            text = "Hapus Joystick"
+            textSize = 12f
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(Color.parseColor("#B91C1C"))
+            }
+            setOnClickListener {
+                hideKeyboard(this)
+                onDelete(working.id)
+            }
+        }
+        val btnClose = Button(ctx).apply {
+            text = "Tutup"
+            textSize = 12f
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(Color.parseColor("#3E91FF"))
+            }
+            setOnClickListener {
+                finalizePendingEdits.forEach { it() }
+                hideKeyboard(this)
+                onClose()
+            }
+        }
+        footer.addView(
+            btnDelete,
+            LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginEnd = dp(6) }
+        )
+        footer.addView(
+            btnClose,
+            LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginStart = dp(6) }
         )
         root.addView(footer)
 

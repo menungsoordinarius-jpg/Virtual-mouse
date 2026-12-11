@@ -41,6 +41,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
 
     // Status tombol yang sedang ditekan berdasarkan button.id
     private val pressedKeyboardButtons = LinkedHashMap<String, ControllerButtonConfig>()
+    private val pressedJoystickKeys = LinkedHashMap<String, Set<Int>>()
     private val pressedMouseButtons = LinkedHashMap<String, Int>()
     private val heldFallbackKeyDownTimes = LinkedHashMap<Int, Long>()
 
@@ -374,6 +375,57 @@ class ControllerInputDispatcher(private val appContext: Context) {
         }
     }
 
+    fun onJoystickDirectionChanged(joystickId: String, direction: JoystickDirection) {
+        val nextKeys = direction.toKeyCodes()
+        var changed = false
+        synchronized(stateLock) {
+            if (!isControllerActive) return
+            val prevKeys = pressedJoystickKeys[joystickId] ?: emptySet()
+            if (nextKeys.isEmpty()) {
+                if (pressedJoystickKeys.remove(joystickId) != null) {
+                    changed = true
+                }
+            } else if (prevKeys != nextKeys) {
+                pressedJoystickKeys[joystickId] = nextKeys
+                changed = true
+            }
+        }
+        if (changed) {
+            scope.launch(ioDispatcher) {
+                syncPressedKeyboardStateLocked()
+            }
+        }
+    }
+
+    fun releaseJoystick(joystickId: String) {
+        var changed = false
+        synchronized(stateLock) {
+            if (pressedJoystickKeys.remove(joystickId) != null) {
+                changed = true
+            }
+        }
+        if (changed) {
+            scope.launch(ioDispatcher) {
+                syncPressedKeyboardStateLocked()
+            }
+        }
+    }
+
+    fun releaseAllJoystickKeys() {
+        var changed = false
+        synchronized(stateLock) {
+            if (pressedJoystickKeys.isNotEmpty()) {
+                pressedJoystickKeys.clear()
+                changed = true
+            }
+        }
+        if (changed) {
+            scope.launch(ioDispatcher) {
+                syncPressedKeyboardStateLocked()
+            }
+        }
+    }
+
     fun sendRelativeMouseMove(dx: Float, dy: Float) {
         val sens = ControllerConfigStore.cameraSensitivity.value
         val scaledDx = dx * sens
@@ -487,6 +539,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
             mouseButtonsToRelease = pressedMouseButtons.values.distinct()
             pressedMouseButtons.clear()
             pressedKeyboardButtons.clear()
+            pressedJoystickKeys.clear()
             controllerMouseButtonsMask = 0
             touchZoneMouseButtonsMask = 0
             resetMouseMotionStateLocked()
@@ -640,8 +693,10 @@ class ControllerInputDispatcher(private val appContext: Context) {
 
     private fun syncPressedKeyboardStateLocked() {
         val snapshot: List<ControllerButtonConfig>
+        val joystickSnapshot: List<Set<Int>>
         synchronized(stateLock) {
             snapshot = pressedKeyboardButtons.values.toList()
+            joystickSnapshot = pressedJoystickKeys.values.toList()
         }
 
         var hidModifierMask = 0
@@ -675,6 +730,21 @@ class ControllerInputDispatcher(private val appContext: Context) {
                     }
                 } else {
                     desiredNonModifiers.add(btn.keyCode)
+                }
+            }
+        }
+
+        for (joyKeys in joystickSnapshot) {
+            for (keyCode in joyKeys) {
+                if (keyCode == 0) continue
+                val def = ControllerKeyCatalog.findByKeyCode(keyCode)
+                if (def != null && def.hidUsageId != 0) {
+                    if (hidUsages.size < 6) {
+                        hidUsages.add(def.hidUsageId.toByte())
+                    }
+                    desiredNonModifiers.add(keyCode)
+                } else {
+                    desiredNonModifiers.add(keyCode)
                 }
             }
         }

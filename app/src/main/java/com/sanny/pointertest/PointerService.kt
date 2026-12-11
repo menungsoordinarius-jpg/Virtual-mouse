@@ -773,6 +773,7 @@ class PointerService : Service() {
     private fun handleShakeStopTriggered() {
         if (isServiceDestroyed || isStoppingFromShake) return
         isStoppingFromShake = true
+        ControllerService.releaseJoystickKeysOnSafetyStop()
 
         serviceScope.launch {
             try {

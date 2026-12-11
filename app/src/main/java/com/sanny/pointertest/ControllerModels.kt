@@ -17,6 +17,73 @@ enum class ControllerActionType {
     }
 }
 
+enum class ControllerJoystickMode {
+    FIXED,
+    FLOATING;
+
+    companion object {
+        fun fromName(raw: String?): ControllerJoystickMode {
+            return entries.firstOrNull { it.name == raw } ?: FIXED
+        }
+    }
+}
+
+enum class JoystickDirection {
+    NONE,
+    UP,
+    UP_RIGHT,
+    RIGHT,
+    DOWN_RIGHT,
+    DOWN,
+    DOWN_LEFT,
+    LEFT,
+    UP_LEFT;
+
+    fun toKeyCodes(): Set<Int> {
+        return when (this) {
+            NONE -> emptySet()
+            UP -> setOf(KeyEvent.KEYCODE_W)
+            UP_RIGHT -> setOf(KeyEvent.KEYCODE_W, KeyEvent.KEYCODE_D)
+            RIGHT -> setOf(KeyEvent.KEYCODE_D)
+            DOWN_RIGHT -> setOf(KeyEvent.KEYCODE_S, KeyEvent.KEYCODE_D)
+            DOWN -> setOf(KeyEvent.KEYCODE_S)
+            DOWN_LEFT -> setOf(KeyEvent.KEYCODE_S, KeyEvent.KEYCODE_A)
+            LEFT -> setOf(KeyEvent.KEYCODE_A)
+            UP_LEFT -> setOf(KeyEvent.KEYCODE_W, KeyEvent.KEYCODE_A)
+        }
+    }
+
+    fun shortLabel(): String {
+        return when (this) {
+            NONE -> "WASD"
+            UP -> "W"
+            UP_RIGHT -> "W+D"
+            RIGHT -> "D"
+            DOWN_RIGHT -> "S+D"
+            DOWN -> "S"
+            DOWN_LEFT -> "S+A"
+            LEFT -> "A"
+            UP_LEFT -> "W+A"
+        }
+    }
+
+    companion object {
+        fun fromSector(sector: Int): JoystickDirection {
+            return when (sector) {
+                0 -> UP
+                1 -> UP_RIGHT
+                2 -> RIGHT
+                3 -> DOWN_RIGHT
+                4 -> DOWN
+                5 -> DOWN_LEFT
+                6 -> LEFT
+                7 -> UP_LEFT
+                else -> NONE
+            }
+        }
+    }
+}
+
 data class ControllerKeyDef(
     val label: String,
     val androidKeyCode: Int,
@@ -60,6 +127,57 @@ data class ControllerButtonConfig(
             put("useCtrl", useCtrl)
             put("useShift", useShift)
             put("useAlt", useAlt)
+        }
+    }
+}
+
+data class ControllerJoystickConfig(
+    val id: String = UUID.randomUUID().toString(),
+    val mode: ControllerJoystickMode = ControllerJoystickMode.FIXED,
+    val xRatio: Float = 0.14f,
+    val yRatio: Float = 0.70f,
+    val sizeDp: Int = DEFAULT_SIZE_DP,
+    val alphaPercent: Int = DEFAULT_ALPHA_PERCENT,
+    val deadzonePercent: Int = DEFAULT_DEADZONE_PERCENT,
+    val edgeLockEnabled: Boolean = false,
+    val areaXRatio: Float = 0.04f,
+    val areaYRatio: Float = 0.42f,
+    val areaWidthDp: Int = DEFAULT_AREA_WIDTH_DP,
+    val areaHeightDp: Int = DEFAULT_AREA_HEIGHT_DP
+) {
+    companion object {
+        const val MIN_SIZE_DP = 60
+        const val MAX_SIZE_DP = 280
+        const val DEFAULT_SIZE_DP = 130
+
+        const val MIN_ALPHA_PERCENT = 15
+        const val MAX_ALPHA_PERCENT = 100
+        const val DEFAULT_ALPHA_PERCENT = 75
+
+        const val MIN_DEADZONE_PERCENT = 0
+        const val MAX_DEADZONE_PERCENT = 70
+        const val DEFAULT_DEADZONE_PERCENT = 20
+
+        const val MIN_AREA_SIZE_DP = 80
+        const val MAX_AREA_SIZE_DP = 520
+        const val DEFAULT_AREA_WIDTH_DP = 220
+        const val DEFAULT_AREA_HEIGHT_DP = 220
+    }
+
+    fun toJson(): JSONObject {
+        return JSONObject().apply {
+            put("id", id)
+            put("mode", mode.name)
+            put("xRatio", xRatio.toDouble())
+            put("yRatio", yRatio.toDouble())
+            put("sizeDp", sizeDp)
+            put("alphaPercent", alphaPercent)
+            put("deadzonePercent", deadzonePercent)
+            put("edgeLockEnabled", edgeLockEnabled)
+            put("areaXRatio", areaXRatio.toDouble())
+            put("areaYRatio", areaYRatio.toDouble())
+            put("areaWidthDp", areaWidthDp)
+            put("areaHeightDp", areaHeightDp)
         }
     }
 }
@@ -175,6 +293,57 @@ object ControllerKeyCatalog {
                     useCtrl = useCtrl,
                     useShift = useShift,
                     useAlt = useAlt
+                )
+            )
+        }
+        return result
+    }
+
+    fun encodeJoystickListToJson(joysticks: List<ControllerJoystickConfig>): String {
+        val arr = JSONArray()
+        for (joy in joysticks) {
+            arr.put(joy.toJson())
+        }
+        return arr.toString()
+    }
+
+    fun decodeJoystickListFromJson(rawJson: String): List<ControllerJoystickConfig> {
+        val arr = JSONArray(rawJson)
+        val result = ArrayList<ControllerJoystickConfig>(arr.length())
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val id = obj.optString("id").ifBlank { UUID.randomUUID().toString() }
+            val mode = ControllerJoystickMode.fromName(obj.optString("mode"))
+            val xRatio = obj.optDouble("xRatio", 0.14).toFloat().coerceIn(0f, 1f)
+            val yRatio = obj.optDouble("yRatio", 0.70).toFloat().coerceIn(0f, 1f)
+            val sizeDp = obj.optInt("sizeDp", ControllerJoystickConfig.DEFAULT_SIZE_DP)
+                .coerceIn(ControllerJoystickConfig.MIN_SIZE_DP, ControllerJoystickConfig.MAX_SIZE_DP)
+            val alphaPercent = obj.optInt("alphaPercent", ControllerJoystickConfig.DEFAULT_ALPHA_PERCENT)
+                .coerceIn(ControllerJoystickConfig.MIN_ALPHA_PERCENT, ControllerJoystickConfig.MAX_ALPHA_PERCENT)
+            val deadzonePercent = obj.optInt("deadzonePercent", ControllerJoystickConfig.DEFAULT_DEADZONE_PERCENT)
+                .coerceIn(ControllerJoystickConfig.MIN_DEADZONE_PERCENT, ControllerJoystickConfig.MAX_DEADZONE_PERCENT)
+            val edgeLockEnabled = obj.optBoolean("edgeLockEnabled", false)
+            val areaXRatio = obj.optDouble("areaXRatio", 0.04).toFloat().coerceIn(0f, 1f)
+            val areaYRatio = obj.optDouble("areaYRatio", 0.42).toFloat().coerceIn(0f, 1f)
+            val areaWidthDp = obj.optInt("areaWidthDp", ControllerJoystickConfig.DEFAULT_AREA_WIDTH_DP)
+                .coerceIn(ControllerJoystickConfig.MIN_AREA_SIZE_DP, ControllerJoystickConfig.MAX_AREA_SIZE_DP)
+            val areaHeightDp = obj.optInt("areaHeightDp", ControllerJoystickConfig.DEFAULT_AREA_HEIGHT_DP)
+                .coerceIn(ControllerJoystickConfig.MIN_AREA_SIZE_DP, ControllerJoystickConfig.MAX_AREA_SIZE_DP)
+
+            result.add(
+                ControllerJoystickConfig(
+                    id = id,
+                    mode = mode,
+                    xRatio = xRatio,
+                    yRatio = yRatio,
+                    sizeDp = sizeDp,
+                    alphaPercent = alphaPercent,
+                    deadzonePercent = deadzonePercent,
+                    edgeLockEnabled = edgeLockEnabled,
+                    areaXRatio = areaXRatio,
+                    areaYRatio = areaYRatio,
+                    areaWidthDp = areaWidthDp,
+                    areaHeightDp = areaHeightDp
                 )
             )
         }

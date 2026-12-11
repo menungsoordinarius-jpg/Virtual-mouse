@@ -114,6 +114,17 @@ class ControllerService : Service() {
             if (svc.isServiceDestroyed) return
             svc.dispatcher.sendMouseWheel(vScroll)
         }
+
+        fun releaseJoystickKeysOnSafetyStop() {
+            val svc = activeInstance ?: return
+            if (svc.isServiceDestroyed) return
+            svc.mainHandler.post {
+                if (!svc.isServiceDestroyed) {
+                    svc.overlayManager.resetAllJoysticksVisuals()
+                    svc.dispatcher.releaseAllJoystickKeys()
+                }
+            }
+        }
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -150,6 +161,12 @@ class ControllerService : Service() {
         serviceScope.launch {
             ControllerConfigStore.buttons.collect { list ->
                 overlayManager.onButtonsChanged(list)
+            }
+        }
+
+        serviceScope.launch {
+            ControllerConfigStore.joysticks.collect { list ->
+                overlayManager.onJoysticksChanged(list)
             }
         }
 
@@ -221,6 +238,7 @@ class ControllerService : Service() {
     }
 
     private fun handleTurnOff() {
+        overlayManager.resetAllJoysticksVisuals()
         dispatcher.deactivateController()
         ControllerStateController.setEditMode(false)
         ControllerStateController.setControllerOn(false)
@@ -231,6 +249,7 @@ class ControllerService : Service() {
 
     private fun handleEnterEditMode() {
         // Wajib lepaskan semua tombol & nonaktifkan UHID selama mode edit
+        overlayManager.resetAllJoysticksVisuals()
         dispatcher.deactivateController()
         ControllerStateController.setEditMode(true)
         ControllerStateController.setInputModeLabel("Mode Edit")
@@ -240,6 +259,7 @@ class ControllerService : Service() {
     }
 
     private fun handleExitEditMode() {
+        overlayManager.resetAllJoysticksVisuals()
         dispatcher.releaseAllPressed()
         ControllerStateController.setEditMode(false)
         if (ControllerStateController.isControllerOn.value) {
