@@ -73,9 +73,42 @@ class ControllerInputDispatcher(private val appContext: Context) {
     private var mouseMoveLogCount = 0
 
     private val hidShellFallback = HidShellMouseFallback()
-    private val geteventDiagMonitor = TouchGeteventDiagnosticMonitor(appContext) { dx, dy ->
-        sendRelativeMouseMove(dx, dy)
-    }
+    private val geteventDiagMonitor = TouchGeteventDiagnosticMonitor(
+        appContext,
+        object : TouchGeteventDiagnosticMonitor.RawGestureCallbacks {
+            override fun onRelativeMouseMove(dx: Float, dy: Float) {
+                sendRelativeMouseMove(dx, dy)
+            }
+
+            override fun onMoveStarted() {
+                PointerService.onRawTouchMoveStartedFromController()
+            }
+
+            override fun onMoveEnded() {
+                PointerService.onRawTouchMoveEndedFromController()
+            }
+
+            override fun onLeftClick() {
+                PointerService.triggerUhidMouseClickFromRawTouch(MotionEvent.BUTTON_PRIMARY)
+            }
+
+            override fun onRightClick() {
+                PointerService.triggerUhidMouseClickFromRawTouch(MotionEvent.BUTTON_SECONDARY)
+            }
+
+            override fun onDragStarted(button: Int) {
+                PointerService.onRawTouchDragStartedFromController(button)
+            }
+
+            override fun onDragEnded(button: Int) {
+                PointerService.onRawTouchDragEndedFromController(button)
+            }
+
+            override fun onScroll(vScroll: Float) {
+                sendMouseWheel(vScroll)
+            }
+        }
+    )
 
     private var userServiceArgs: Shizuku.UserServiceArgs? = null
     private var serviceConnection: ServiceConnection? = null

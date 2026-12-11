@@ -5,8 +5,10 @@ import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.view.Display
+import android.view.MotionEvent
 import android.view.Surface
 import android.view.WindowManager
 import rikka.shizuku.Shizuku
@@ -15,23 +17,29 @@ import java.io.InputStreamReader
 import java.lang.reflect.InvocationTargetException
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
 import kotlin.math.hypot
 
 /**
  * Pembaca sentuhan langsung dari "getevent -lt" (device touchscreen / gcore) lewat Shizuku.newProcess
- * untuk menghasilkan delta geseran jari ke mouse virtual UHID saat uhidMouse=true.
- *
- * Fitur:
- * - Tracking posisi ABS_MT_POSITION_X / ABS_MT_POSITION_Y per slot (ABS_MT_SLOT / ABS_MT_TRACKING_ID).
- * - Konversi koordinat mentah ke layar sesuai rotasi (portrait 0/180 dan landscape 90/270).
- * - Mengabaikan jari yang memulai sentuhan di dalam area tombol controller.
- * - Tanpa log per-event agar bebas lag; jika getevent gagal/berhenti, status rawTouchMouseActive
- *   dimatikan agar otomatis kembali ke jalur TouchZone lama.
+ * untuk menghasilkan delta geseran jari dan deteksi gestur (tap, tahan, ketuk dua kali,
+ * ketuk/tahan/scroll dua jari) ke mouse virtual UHID saat uhidMouse=true.
  */
 class TouchGeteventDiagnosticMonitor(
     private val appContext: Context,
-    private val onRelativeMouseMove: (dx: Float, dy: Float) -> Unit
+    private val callbacks: RawGestureCallbacks
 ) {
+
+    interface RawGestureCallbacks {
+        fun onRelativeMouseMove(dx: Float, dy: Float)
+        fun onMoveStarted()
+        fun onMoveEnded()
+        fun onLeftClick()
+        fun onRightClick()
+        fun onDragStarted(button: Int)
+        fun onDragEnded(button: Int)
+        fun onScroll(vScroll: Float)
+    }
 
     private companion object {
         private const val MAX_SLOTS = 32
@@ -67,6 +75,8 @@ class TouchGeteventDiagnosticMonitor(
         var dirtyInFrame: Boolean = false
         var decisionMade: Boolean = false
         var ignoredAsButton: Boolean = false
+        var currScreenX: Float = Float.NaN
+        var currScreenY: Float = Float.NaN
         var prevScreenX: Float = Float.NaN
         var prevScreenY: Float = Float.NaN
 
@@ -80,6 +90,8 @@ class TouchGeteventDiagnosticMonitor(
             dirtyInFrame = false
             decisionMade = false
             ignoredAsButton = false
+            currScreenX = Float.NaN
+            currScreenY = Float.NaN
             prevScreenX = Float.NaN
             prevScreenY = Float.NaN
         }
@@ -87,6 +99,7 @@ class TouchGeteventDiagnosticMonitor(
 
     private val lifecycleLock = Any()
     private val touchLock = Any()
+    private val gestureHandler = Handler(Looper.getMainLooper())
 
     @Volatile
     private var activeSessionId = 0L
@@ -113,10 +126,63 @@ class TouchGeteventDiagnosticMonitor(
     private var currentSlot = 0
     private var cameraSlot = -1
     private var prevSynKernelMs = Double.NaN
+    private var prevNonButtonMask = 0
+
+    // State deteksi gestur dari getevent (dilindungi touchLock)
+    private var gestureIsFingerDown = false
+    private var gesturePrimarySlot = -1
+    private var gestureIsHolding = false
+    private var gestureActiveDragButton = 0
+    private var gestureIsSecondTap = false
+    private var gestureHasCrossedSlop = false
+    private var gestureMoveStartedEmitted = false
+    private var gestureIgnoreUntilAllUp = false
+
+    private var gestureDownScreenX = 0f
+    private var gestureDownScreenY = 0f
+    private var gestureDownTimeMs = 0L
+    private var gestureTotalMovementPx = 0f
+
+    private var gestureFinger1DownX = 0f
+    private var gestureFinger1DownY = 0f
+    private var gestureFinger1DownTimeMs = 0L
+    private var gestureFinger1MaxDispPx = 0f
+
+    private var finger2DownX = 0f
+    private var finger2DownY = 0f
+    private var finger2DownTimeMs = 0L
+    private var finger2MaxDispPx = 0f
+
+    private var isTwoFingerPending = false
+    private var twoFingerOneLifted = false
+    private var twoFingerEligibleForTap = false
+    private var isTwoFingerDragging = false
+    private var isTwoFingerScrolling = false
+    private var scrollSlot1 = -1
+    private var scrollSlot2 = -1
+    private var twoFingerHoldRef1X = 0f
+    private var twoFingerHoldRef1Y = 0f
+    private var lastPendingMidX = 0f
+    private var lastPendingMidY = 0f
+    private var lastPendingAvgY = 0f
+    private var lastPendingTimeMs = 0L
+    private var prevTwoFingerMidX = 0f
+    private var prevTwoFingerMidY = 0f
+    private var prevTwoFingerTimeMs = 0L
+    private var prevScrollAvgY = 0f
+    private var prevScrollTimeMs = 0L
+
+    private var gestureHoldToken = 0L
+    private var pendingHoldRunnable: Runnable? = null
+    private var twoFingerHoldToken = 0L
+    private var pendingTwoFingerHoldRunnable: Runnable? = null
+    private var pendingTapToken = 0L
+    private var pendingSingleTapRunnable: Runnable? = null
 
     fun start() {
         stop()
 
+        ClickModeSettings.read(appContext)
         val stopFlag = AtomicBoolean(false)
         val sessionId: Long
         synchronized(lifecycleLock) {
@@ -148,6 +214,9 @@ class TouchGeteventDiagnosticMonitor(
         synchronized(lifecycleLock) {
             activeSessionId++
             activeStopFlag?.set(true)
+        }
+        synchronized(touchLock) {
+            resetGestureStateLocked(cancelPendingTap = true)
         }
     }
 
@@ -189,10 +258,195 @@ class TouchGeteventDiagnosticMonitor(
             currentSlot = 0
             cameraSlot = -1
             prevSynKernelMs = Double.NaN
+            prevNonButtonMask = 0
+            resetGestureStateLocked(cancelPendingTap = true)
             for (slot in slots) {
                 slot.reset()
             }
         }
+    }
+
+    private fun resetGestureStateLocked(cancelPendingTap: Boolean) {
+        cancelHoldLocked()
+        cancelTwoFingerHoldLocked()
+        if (cancelPendingTap) {
+            cancelPendingSingleTapLocked()
+        }
+        gestureIsFingerDown = false
+        gesturePrimarySlot = -1
+        gestureIsHolding = false
+        gestureActiveDragButton = 0
+        gestureIsSecondTap = false
+        gestureHasCrossedSlop = false
+        gestureMoveStartedEmitted = false
+        gestureIgnoreUntilAllUp = false
+        gestureDownScreenX = 0f
+        gestureDownScreenY = 0f
+        gestureDownTimeMs = 0L
+        gestureTotalMovementPx = 0f
+        gestureFinger1DownX = 0f
+        gestureFinger1DownY = 0f
+        gestureFinger1DownTimeMs = 0L
+        gestureFinger1MaxDispPx = 0f
+        finger2DownX = 0f
+        finger2DownY = 0f
+        finger2DownTimeMs = 0L
+        finger2MaxDispPx = 0f
+        isTwoFingerPending = false
+        twoFingerOneLifted = false
+        twoFingerEligibleForTap = false
+        isTwoFingerDragging = false
+        isTwoFingerScrolling = false
+        scrollSlot1 = -1
+        scrollSlot2 = -1
+        twoFingerHoldRef1X = 0f
+        twoFingerHoldRef1Y = 0f
+        lastPendingMidX = 0f
+        lastPendingMidY = 0f
+        lastPendingAvgY = 0f
+        lastPendingTimeMs = 0L
+        prevTwoFingerMidX = 0f
+        prevTwoFingerMidY = 0f
+        prevTwoFingerTimeMs = 0L
+        prevScrollAvgY = 0f
+        prevScrollTimeMs = 0L
+    }
+
+    private fun cancelHoldLocked() {
+        gestureHoldToken++
+        pendingHoldRunnable?.let { gestureHandler.removeCallbacks(it) }
+        pendingHoldRunnable = null
+    }
+
+    private fun cancelTwoFingerHoldLocked() {
+        twoFingerHoldToken++
+        pendingTwoFingerHoldRunnable?.let { gestureHandler.removeCallbacks(it) }
+        pendingTwoFingerHoldRunnable = null
+    }
+
+    private fun cancelPendingSingleTapLocked() {
+        pendingTapToken++
+        pendingSingleTapRunnable?.let { gestureHandler.removeCallbacks(it) }
+        pendingSingleTapRunnable = null
+    }
+
+    private fun scheduleHoldLocked(sessionId: Long) {
+        cancelHoldLocked()
+        val token = gestureHoldToken
+        val r = Runnable {
+            var dragButton = 0
+            synchronized(touchLock) {
+                if (token == gestureHoldToken &&
+                    sessionId == activeSessionId &&
+                    shouldEmitRawMouseMove() &&
+                    gestureIsFingerDown &&
+                    !gestureIsHolding &&
+                    !isTwoFingerPending &&
+                    !isTwoFingerDragging &&
+                    !isTwoFingerScrolling &&
+                    !gestureIgnoreUntilAllUp &&
+                    !gestureHasCrossedSlop &&
+                    gestureFinger1MaxDispPx < PointerConfig.tapSlopPx &&
+                    gestureTotalMovementPx < PointerConfig.tapSlopPx
+                ) {
+                    gestureIsHolding = true
+                    dragButton = if (gestureIsSecondTap) {
+                        MotionEvent.BUTTON_SECONDARY
+                    } else {
+                        MotionEvent.BUTTON_PRIMARY
+                    }
+                    gestureActiveDragButton = dragButton
+                    gestureIsSecondTap = false
+                }
+                if (token == gestureHoldToken) {
+                    pendingHoldRunnable = null
+                }
+            }
+            if (dragButton != 0) {
+                callbacks.onDragStarted(dragButton)
+            }
+        }
+        pendingHoldRunnable = r
+        gestureHandler.postDelayed(r, PointerConfig.holdThresholdMs)
+    }
+
+    private fun scheduleTwoFingerHoldLocked(sessionId: Long) {
+        cancelTwoFingerHoldLocked()
+        val token = twoFingerHoldToken
+        val r = Runnable {
+            var startedRightDrag = false
+            synchronized(touchLock) {
+                if (token == twoFingerHoldToken &&
+                    sessionId == activeSessionId &&
+                    shouldEmitRawMouseMove() &&
+                    isTwoFingerPending &&
+                    !twoFingerOneLifted &&
+                    !isTwoFingerDragging &&
+                    !isTwoFingerScrolling
+                ) {
+                    val s1 = if (scrollSlot1 in 0 until MAX_SLOTS && slots[scrollSlot1].isActive) slots[scrollSlot1] else null
+                    val s2 = if (scrollSlot2 in 0 until MAX_SLOTS && slots[scrollSlot2].isActive) slots[scrollSlot2] else null
+                    val d1 = if (s1 != null && !s1.currScreenX.isNaN()) {
+                        hypot((s1.currScreenX - twoFingerHoldRef1X).toDouble(), (s1.currScreenY - twoFingerHoldRef1Y).toDouble()).toFloat()
+                    } else {
+                        0f
+                    }
+                    val d2 = if (s2 != null && !s2.currScreenX.isNaN()) {
+                        hypot((s2.currScreenX - finger2DownX).toDouble(), (s2.currScreenY - finger2DownY).toDouble()).toFloat()
+                    } else {
+                        0f
+                    }
+                    if (d1 < PointerConfig.twoFingerSlopPx && d2 < PointerConfig.twoFingerSlopPx) {
+                        isTwoFingerPending = false
+                        twoFingerEligibleForTap = false
+                        isTwoFingerDragging = true
+                        gestureIsHolding = true
+                        gestureActiveDragButton = MotionEvent.BUTTON_SECONDARY
+                        prevTwoFingerMidX = lastPendingMidX
+                        prevTwoFingerMidY = lastPendingMidY
+                        prevTwoFingerTimeMs = lastPendingTimeMs
+                        startedRightDrag = true
+                    }
+                }
+                if (token == twoFingerHoldToken) {
+                    pendingTwoFingerHoldRunnable = null
+                }
+            }
+            if (startedRightDrag) {
+                callbacks.onDragStarted(MotionEvent.BUTTON_SECONDARY)
+            }
+        }
+        pendingTwoFingerHoldRunnable = r
+        gestureHandler.postDelayed(r, PointerConfig.twoFingerHoldMs)
+    }
+
+    private fun scheduleSingleTapLocked(sessionId: Long) {
+        cancelPendingSingleTapLocked()
+        val token = pendingTapToken
+        val r = Runnable {
+            var shouldClick = false
+            synchronized(touchLock) {
+                if (token == pendingTapToken &&
+                    sessionId == activeSessionId &&
+                    shouldEmitRawMouseMove() &&
+                    !gestureIsFingerDown &&
+                    !gestureIsHolding &&
+                    !isTwoFingerPending &&
+                    !isTwoFingerDragging &&
+                    !isTwoFingerScrolling
+                ) {
+                    shouldClick = true
+                }
+                if (token == pendingTapToken) {
+                    pendingSingleTapRunnable = null
+                }
+            }
+            if (shouldClick) {
+                callbacks.onLeftClick()
+            }
+        }
+        pendingSingleTapRunnable = r
+        gestureHandler.postDelayed(r, PointerConfig.doubleTapWindowMs)
     }
 
     private fun invalidatePreviousScreenAnchorsLocked() {
@@ -360,7 +614,7 @@ class TouchGeteventDiagnosticMonitor(
         ControllerStateController.setRawTouchMouseActive(true)
         Logger.log(
             "GeteventTouch",
-            "Jalur geseran getevent aktif: ${selected.path} (${selected.name}) | " +
+            "Jalur geseran & gestur getevent aktif: ${selected.path} (${selected.name}) | " +
                 "rangeX=$rawMinX..$rawMaxX rangeY=$rawMinY..$rawMaxY | rot=${rotationLabel(displayRotation)}"
         )
         errReader.start()
@@ -394,6 +648,9 @@ class TouchGeteventDiagnosticMonitor(
             if (sessionId == activeSessionId) {
                 ControllerStateController.setRawTouchMouseActive(false)
                 ControllerStateController.setRawTouchFingerDown(false)
+            }
+            synchronized(touchLock) {
+                resetGestureStateLocked(cancelPendingTap = true)
             }
             if (!wasIntentionalStop) {
                 val detail = unexpectedStopReason ?: "stream EOF (exitCode=$exitCode)"
@@ -469,6 +726,12 @@ class TouchGeteventDiagnosticMonitor(
 
         var pendingMoveDx = 0f
         var pendingMoveDy = 0f
+        var pendingMoveStarted = false
+        var pendingMoveEnded = false
+        var pendingLeftClick = false
+        var pendingRightClick = false
+        var pendingDragEndedButton = 0
+        var pendingScrollV = 0f
 
         synchronized(touchLock) {
             if (sessionId != activeSessionId) return
@@ -501,6 +764,8 @@ class TouchGeteventDiagnosticMonitor(
                                 slot.trackingId = tid
                                 slot.decisionMade = false
                                 slot.ignoredAsButton = false
+                                slot.currScreenX = Float.NaN
+                                slot.currScreenY = Float.NaN
                                 slot.prevScreenX = Float.NaN
                                 slot.prevScreenY = Float.NaN
                             }
@@ -551,6 +816,7 @@ class TouchGeteventDiagnosticMonitor(
                     tokenEquals(rawLine, codeStart, codeEnd, "0000")
                 if (!isSynReport) return
 
+                val nowUptime = SystemClock.uptimeMillis()
                 val dtMs = if (!prevSynKernelMs.isNaN() && !kernelMs.isNaN()) {
                     (kernelMs - prevSynKernelMs).toFloat().coerceIn(1f, 100f)
                 } else {
@@ -562,14 +828,15 @@ class TouchGeteventDiagnosticMonitor(
 
                 val buttonRects = ControllerStateController.controllerButtonRects.value
                 val canEmit = shouldEmitRawMouseMove()
-                var anyNonButtonFingerDown = false
+                var currNonButtonMask = 0
+                var unresolvedNonButtonDown = false
 
                 for (s in 0 until MAX_SLOTS) {
                     val slot = slots[s]
                     if (!slot.isActive) continue
                     if (!slot.hasRawX || !slot.hasRawY) {
                         if (!slot.decisionMade || !slot.ignoredAsButton) {
-                            anyNonButtonFingerDown = true
+                            unresolvedNonButtonDown = true
                         }
                         slot.dirtyInFrame = false
                         continue
@@ -578,6 +845,8 @@ class TouchGeteventDiagnosticMonitor(
                     val screenPt = convertRawToScreenLocked(slot.rawX, slot.rawY)
                     val sx = screenPt.first
                     val sy = screenPt.second
+                    slot.currScreenX = sx
+                    slot.currScreenY = sy
 
                     if (!slot.decisionMade) {
                         slot.decisionMade = true
@@ -593,30 +862,333 @@ class TouchGeteventDiagnosticMonitor(
                         slot.ignoredAsButton = hitButton
                         slot.prevScreenX = sx
                         slot.prevScreenY = sy
-                        if (!hitButton) {
-                            anyNonButtonFingerDown = true
-                            if (cameraSlot == -1) {
-                                cameraSlot = s
+                    }
+
+                    if (!slot.ignoredAsButton) {
+                        currNonButtonMask = currNonButtonMask or (1 shl s)
+                    }
+                }
+
+                ControllerStateController.setRawTouchFingerDown(currNonButtonMask != 0 || unresolvedNonButtonDown)
+
+                val prevMask = prevNonButtonMask
+                val newlyDownMask = currNonButtonMask and prevMask.inv()
+                val liftedMask = prevMask and currNonButtonMask.inv()
+                prevNonButtonMask = currNonButtonMask
+
+                // 1) Tangani jari yang baru terangkat saat masih ada jari lain (multi-touch)
+                if (liftedMask != 0 && currNonButtonMask != 0) {
+                    if (isTwoFingerPending) {
+                        val s1Lifted = scrollSlot1 >= 0 && ((liftedMask ushr scrollSlot1) and 1) != 0
+                        val s2Lifted = scrollSlot2 >= 0 && ((liftedMask ushr scrollSlot2) and 1) != 0
+                        if (s1Lifted || s2Lifted) {
+                            cancelTwoFingerHoldLocked()
+                            if (s1Lifted) scrollSlot1 = -1
+                            if (s2Lifted) scrollSlot2 = -1
+                            twoFingerOneLifted = true
+                            if ((nowUptime - gestureFinger1DownTimeMs) > PointerConfig.twoFingerTapMaxMs) {
+                                twoFingerEligibleForTap = false
                             }
                         }
-                    } else if (!slot.ignoredAsButton) {
-                        anyNonButtonFingerDown = true
-                        if (slot.prevScreenX.isNaN() || slot.prevScreenY.isNaN()) {
-                            slot.prevScreenX = sx
-                            slot.prevScreenY = sy
-                            if (cameraSlot == -1) {
-                                cameraSlot = s
+                    } else if (isTwoFingerDragging) {
+                        if (scrollSlot1 >= 0 && ((liftedMask ushr scrollSlot1) and 1) != 0) {
+                            scrollSlot1 = -1
+                            if (scrollSlot2 in 0 until MAX_SLOTS && slots[scrollSlot2].isActive) {
+                                prevTwoFingerMidX = slots[scrollSlot2].currScreenX
+                                prevTwoFingerMidY = slots[scrollSlot2].currScreenY
+                                prevTwoFingerTimeMs = nowUptime
                             }
-                        } else if (slot.dirtyInFrame) {
-                            val dx = sx - slot.prevScreenX
-                            val dy = sy - slot.prevScreenY
-                            slot.prevScreenX = sx
-                            slot.prevScreenY = sy
+                        } else if (scrollSlot2 >= 0 && ((liftedMask ushr scrollSlot2) and 1) != 0) {
+                            scrollSlot2 = -1
+                            if (scrollSlot1 in 0 until MAX_SLOTS && slots[scrollSlot1].isActive) {
+                                prevTwoFingerMidX = slots[scrollSlot1].currScreenX
+                                prevTwoFingerMidY = slots[scrollSlot1].currScreenY
+                                prevTwoFingerTimeMs = nowUptime
+                            }
+                        }
+                    } else if (isTwoFingerScrolling) {
+                        val s1Lifted = scrollSlot1 >= 0 && ((liftedMask ushr scrollSlot1) and 1) != 0
+                        val s2Lifted = scrollSlot2 >= 0 && ((liftedMask ushr scrollSlot2) and 1) != 0
+                        if (s1Lifted || s2Lifted) {
+                            isTwoFingerScrolling = false
+                            gestureIgnoreUntilAllUp = true
+                            scrollSlot1 = -1
+                            scrollSlot2 = -1
+                        }
+                    } else if (gestureIsHolding && gesturePrimarySlot >= 0 &&
+                        ((liftedMask ushr gesturePrimarySlot) and 1) != 0
+                    ) {
+                        gestureIsHolding = false
+                        gestureIsFingerDown = false
+                        gestureIgnoreUntilAllUp = true
+                        val btn = gestureActiveDragButton
+                        gestureActiveDragButton = 0
+                        gesturePrimarySlot = -1
+                        if (btn != 0 && canEmit) {
+                            pendingDragEndedButton = btn
+                        }
+                    }
+                }
+
+                // 2) Tangani jari baru turun (non-tombol)
+                if (newlyDownMask != 0 && canEmit) {
+                    for (s in 0 until MAX_SLOTS) {
+                        if (((newlyDownMask ushr s) and 1) == 0) continue
+                        val slot = slots[s]
+                        if (!gestureIsFingerDown &&
+                            !gestureIsHolding &&
+                            !isTwoFingerPending &&
+                            !isTwoFingerDragging &&
+                            !isTwoFingerScrolling &&
+                            !gestureIgnoreUntilAllUp
+                        ) {
+                            val clickMode = ClickModeSettings.clickMode.value
+                            val hasPendingTap = (clickMode == ClickMode.SEIMBANG) && (pendingSingleTapRunnable != null)
+                            cancelPendingSingleTapLocked()
+                            cancelHoldLocked()
+                            cancelTwoFingerHoldLocked()
+
+                            gestureIsSecondTap = hasPendingTap
+                            gestureHasCrossedSlop = false
+                            gestureMoveStartedEmitted = false
+                            gestureIsFingerDown = true
+                            gestureIsHolding = false
+                            gestureActiveDragButton = 0
+                            gesturePrimarySlot = s
+
+                            gestureDownScreenX = slot.currScreenX
+                            gestureDownScreenY = slot.currScreenY
+                            gestureDownTimeMs = nowUptime
+                            gestureTotalMovementPx = 0f
+
+                            gestureFinger1DownX = slot.currScreenX
+                            gestureFinger1DownY = slot.currScreenY
+                            gestureFinger1DownTimeMs = nowUptime
+                            gestureFinger1MaxDispPx = 0f
+                            finger2MaxDispPx = 0f
 
                             if (cameraSlot == -1) {
                                 cameraSlot = s
-                            } else if (cameraSlot == s && canEmit && (dx != 0f || dy != 0f)) {
+                            }
+                            scheduleHoldLocked(sessionId)
+                        } else if (gestureIsFingerDown &&
+                            !gestureIsHolding &&
+                            !isTwoFingerPending &&
+                            !isTwoFingerDragging &&
+                            !isTwoFingerScrolling &&
+                            !gestureIgnoreUntilAllUp &&
+                            s != gesturePrimarySlot &&
+                            gesturePrimarySlot in 0 until MAX_SLOTS &&
+                            slots[gesturePrimarySlot].isActive
+                        ) {
+                            cancelPendingSingleTapLocked()
+                            cancelHoldLocked()
+                            gestureIsFingerDown = false
+                            gestureIsSecondTap = false
+
+                            scrollSlot1 = gesturePrimarySlot
+                            scrollSlot2 = s
+                            val slot1 = slots[scrollSlot1]
+                            val disp1 = hypot(
+                                (slot1.currScreenX - gestureFinger1DownX).toDouble(),
+                                (slot1.currScreenY - gestureFinger1DownY).toDouble()
+                            ).toFloat()
+                            if (disp1 > gestureFinger1MaxDispPx) {
+                                gestureFinger1MaxDispPx = disp1
+                            }
+
+                            finger2DownX = slot.currScreenX
+                            finger2DownY = slot.currScreenY
+                            finger2DownTimeMs = nowUptime
+                            finger2MaxDispPx = 0f
+
+                            twoFingerHoldRef1X = slot1.currScreenX
+                            twoFingerHoldRef1Y = slot1.currScreenY
+
+                            val touchGapMs = (finger2DownTimeMs - gestureFinger1DownTimeMs).coerceAtLeast(0L)
+                            twoFingerEligibleForTap =
+                                (touchGapMs <= PointerConfig.twoFingerTapWindowMs) &&
+                                    (gestureFinger1MaxDispPx < PointerConfig.twoFingerSlopPx)
+
+                            isTwoFingerPending = true
+                            twoFingerOneLifted = false
+                            lastPendingMidX = (slot1.currScreenX + slot.currScreenX) / 2f
+                            lastPendingMidY = (slot1.currScreenY + slot.currScreenY) / 2f
+                            lastPendingAvgY = lastPendingMidY
+                            lastPendingTimeMs = nowUptime
+
+                            scheduleTwoFingerHoldLocked(sessionId)
+                        }
+                    }
+                }
+
+                // 3) Tangani pergerakan (scroll 2 jari, drag 2 jari, atau geseran/hover 1 jari)
+                if (currNonButtonMask != 0) {
+                    if (isTwoFingerPending) {
+                        val s1 = if (scrollSlot1 in 0 until MAX_SLOTS && slots[scrollSlot1].isActive) slots[scrollSlot1] else null
+                        val s2 = if (scrollSlot2 in 0 until MAX_SLOTS && slots[scrollSlot2].isActive) slots[scrollSlot2] else null
+                        if (!twoFingerOneLifted && s1 != null && s2 != null) {
+                            val tapDisp1 = hypot(
+                                (s1.currScreenX - gestureFinger1DownX).toDouble(),
+                                (s1.currScreenY - gestureFinger1DownY).toDouble()
+                            ).toFloat()
+                            if (tapDisp1 > gestureFinger1MaxDispPx) gestureFinger1MaxDispPx = tapDisp1
+                            val tapDisp2 = hypot(
+                                (s2.currScreenX - finger2DownX).toDouble(),
+                                (s2.currScreenY - finger2DownY).toDouble()
+                            ).toFloat()
+                            if (tapDisp2 > finger2MaxDispPx) finger2MaxDispPx = tapDisp2
+
+                            val holdDisp1 = hypot(
+                                (s1.currScreenX - twoFingerHoldRef1X).toDouble(),
+                                (s1.currScreenY - twoFingerHoldRef1Y).toDouble()
+                            ).toFloat()
+                            val holdDisp2 = hypot(
+                                (s2.currScreenX - finger2DownX).toDouble(),
+                                (s2.currScreenY - finger2DownY).toDouble()
+                            ).toFloat()
+
+                            if (holdDisp1 >= PointerConfig.twoFingerSlopPx ||
+                                holdDisp2 >= PointerConfig.twoFingerSlopPx
+                            ) {
+                                cancelTwoFingerHoldLocked()
+                                isTwoFingerPending = false
+                                twoFingerEligibleForTap = false
+                                isTwoFingerScrolling = true
+                                prevScrollAvgY = lastPendingAvgY
+                                prevScrollTimeMs = lastPendingTimeMs
+                                if (canEmit && !gestureMoveStartedEmitted) {
+                                    gestureMoveStartedEmitted = true
+                                    pendingMoveStarted = true
+                                }
+                                val avgY = (s1.currScreenY + s2.currScreenY) / 2f
+                                val dy = avgY - prevScrollAvgY
+                                val dt = (nowUptime - prevScrollTimeMs).coerceAtLeast(1L)
+                                prevScrollAvgY = avgY
+                                prevScrollTimeMs = nowUptime
+                                if (canEmit && abs(dy) > 0.01f) {
+                                    val gain = PointerConfig.calculateScrollGain(abs(dy) / dt.toFloat())
+                                    val rawV = (dy * gain) / PointerConfig.scrollPxPerNotch
+                                    pendingScrollV += if (PointerConfig.naturalScroll) rawV else -rawV
+                                }
+                            } else {
+                                lastPendingMidX = (s1.currScreenX + s2.currScreenX) / 2f
+                                lastPendingMidY = (s1.currScreenY + s2.currScreenY) / 2f
+                                lastPendingAvgY = lastPendingMidY
+                                lastPendingTimeMs = nowUptime
+                            }
+                        } else {
+                            if (s1 != null) {
+                                val d = hypot(
+                                    (s1.currScreenX - gestureFinger1DownX).toDouble(),
+                                    (s1.currScreenY - gestureFinger1DownY).toDouble()
+                                ).toFloat()
+                                if (d > gestureFinger1MaxDispPx) gestureFinger1MaxDispPx = d
+                                if (gestureFinger1MaxDispPx >= PointerConfig.twoFingerSlopPx) {
+                                    twoFingerEligibleForTap = false
+                                }
+                            }
+                            if (s2 != null) {
+                                val d = hypot(
+                                    (s2.currScreenX - finger2DownX).toDouble(),
+                                    (s2.currScreenY - finger2DownY).toDouble()
+                                ).toFloat()
+                                if (d > finger2MaxDispPx) finger2MaxDispPx = d
+                                if (finger2MaxDispPx >= PointerConfig.twoFingerSlopPx) {
+                                    twoFingerEligibleForTap = false
+                                }
+                            }
+                        }
+                    } else if (isTwoFingerDragging) {
+                        val s1 = if (scrollSlot1 in 0 until MAX_SLOTS && slots[scrollSlot1].isActive) slots[scrollSlot1] else null
+                        val s2 = if (scrollSlot2 in 0 until MAX_SLOTS && slots[scrollSlot2].isActive) slots[scrollSlot2] else null
+                        val midX: Float
+                        val midY: Float
+                        val hasPos: Boolean
+                        when {
+                            s1 != null && s2 != null -> {
+                                midX = (s1.currScreenX + s2.currScreenX) / 2f
+                                midY = (s1.currScreenY + s2.currScreenY) / 2f
+                                hasPos = true
+                            }
+                            s1 != null -> {
+                                midX = s1.currScreenX
+                                midY = s1.currScreenY
+                                hasPos = true
+                            }
+                            s2 != null -> {
+                                midX = s2.currScreenX
+                                midY = s2.currScreenY
+                                hasPos = true
+                            }
+                            else -> {
+                                midX = 0f
+                                midY = 0f
+                                hasPos = false
+                            }
+                        }
+                        if (hasPos) {
+                            val dx = midX - prevTwoFingerMidX
+                            val dy = midY - prevTwoFingerMidY
+                            val dt = (nowUptime - prevTwoFingerTimeMs).coerceAtLeast(1L)
+                            prevTwoFingerMidX = midX
+                            prevTwoFingerMidY = midY
+                            prevTwoFingerTimeMs = nowUptime
+                            if (canEmit && (dx != 0f || dy != 0f)) {
                                 val dist = hypot(dx.toDouble(), dy.toDouble()).toFloat()
+                                val gain = PointerConfig.calculateGain(dist / dt.toFloat())
+                                pendingMoveDx += dx * gain
+                                pendingMoveDy += dy * gain
+                            }
+                        }
+                    } else if (isTwoFingerScrolling) {
+                        val s1 = if (scrollSlot1 in 0 until MAX_SLOTS && slots[scrollSlot1].isActive) slots[scrollSlot1] else null
+                        val s2 = if (scrollSlot2 in 0 until MAX_SLOTS && slots[scrollSlot2].isActive) slots[scrollSlot2] else null
+                        if (s1 != null && s2 != null && (s1.dirtyInFrame || s2.dirtyInFrame)) {
+                            val avgY = (s1.currScreenY + s2.currScreenY) / 2f
+                            val dy = avgY - prevScrollAvgY
+                            val dt = (nowUptime - prevScrollTimeMs).coerceAtLeast(1L)
+                            prevScrollAvgY = avgY
+                            prevScrollTimeMs = nowUptime
+                            if (canEmit && abs(dy) > 0.01f) {
+                                val gain = PointerConfig.calculateScrollGain(abs(dy) / dt.toFloat())
+                                val rawV = (dy * gain) / PointerConfig.scrollPxPerNotch
+                                pendingScrollV += if (PointerConfig.naturalScroll) rawV else -rawV
+                            }
+                        }
+                    } else if (!gestureIgnoreUntilAllUp) {
+                        val pSlot = if (gesturePrimarySlot in 0 until MAX_SLOTS && slots[gesturePrimarySlot].isActive) {
+                            slots[gesturePrimarySlot]
+                        } else {
+                            null
+                        }
+                        if (pSlot != null && pSlot.dirtyInFrame && !pSlot.prevScreenX.isNaN() && !pSlot.prevScreenY.isNaN()) {
+                            val dx = pSlot.currScreenX - pSlot.prevScreenX
+                            val dy = pSlot.currScreenY - pSlot.prevScreenY
+                            val dist = hypot(dx.toDouble(), dy.toDouble()).toFloat()
+                            gestureTotalMovementPx += dist
+                            val netDist = hypot(
+                                (pSlot.currScreenX - gestureDownScreenX).toDouble(),
+                                (pSlot.currScreenY - gestureDownScreenY).toDouble()
+                            ).toFloat()
+                            if (netDist > gestureFinger1MaxDispPx) {
+                                gestureFinger1MaxDispPx = netDist
+                            }
+
+                            if (!gestureIsHolding &&
+                                !gestureHasCrossedSlop &&
+                                (netDist >= PointerConfig.tapSlopPx || gestureTotalMovementPx >= PointerConfig.tapSlopPx)
+                            ) {
+                                cancelHoldLocked()
+                                gestureIsSecondTap = false
+                                gestureHasCrossedSlop = true
+                                if (canEmit && !gestureMoveStartedEmitted) {
+                                    gestureMoveStartedEmitted = true
+                                    pendingMoveStarted = true
+                                }
+                            }
+
+                            if (canEmit && (dx != 0f || dy != 0f)) {
                                 val speed = dist / dtMs
                                 val gain = PointerConfig.calculateGain(speed)
                                 pendingMoveDx += dx * gain
@@ -624,15 +1196,114 @@ class TouchGeteventDiagnosticMonitor(
                             }
                         }
                     }
+                }
 
+                // Perbarui anchor screen tiap slot aktif & bersihkan dirty flag
+                for (s in 0 until MAX_SLOTS) {
+                    val slot = slots[s]
+                    if (slot.isActive && !slot.currScreenX.isNaN() && !slot.currScreenY.isNaN()) {
+                        slot.prevScreenX = slot.currScreenX
+                        slot.prevScreenY = slot.currScreenY
+                    }
                     slot.dirtyInFrame = false
                 }
-                ControllerStateController.setRawTouchFingerDown(anyNonButtonFingerDown)
+
+                // 4) Tangani saat seluruh jari non-tombol sudah terangkat
+                if (currNonButtonMask == 0 && !unresolvedNonButtonDown) {
+                    cameraSlot = -1
+                    if (isTwoFingerPending) {
+                        val touchGapMs = (finger2DownTimeMs - gestureFinger1DownTimeMs).coerceAtLeast(0L)
+                        val totalDurationMs = (nowUptime - gestureFinger1DownTimeMs).coerceAtLeast(0L)
+                        val shouldRightClick = canEmit &&
+                            twoFingerEligibleForTap &&
+                            touchGapMs <= PointerConfig.twoFingerTapWindowMs &&
+                            totalDurationMs <= PointerConfig.twoFingerTapMaxMs &&
+                            gestureFinger1MaxDispPx < PointerConfig.twoFingerSlopPx &&
+                            finger2MaxDispPx < PointerConfig.twoFingerSlopPx
+                        resetGestureStateLocked(cancelPendingTap = true)
+                        if (shouldRightClick) {
+                            pendingRightClick = true
+                        } else {
+                            pendingMoveEnded = true
+                        }
+                    } else if (isTwoFingerDragging) {
+                        val btn = gestureActiveDragButton
+                        resetGestureStateLocked(cancelPendingTap = true)
+                        if (btn != 0 && canEmit) {
+                            pendingDragEndedButton = btn
+                        } else {
+                            pendingMoveEnded = true
+                        }
+                    } else if (isTwoFingerScrolling || gestureIgnoreUntilAllUp) {
+                        resetGestureStateLocked(cancelPendingTap = true)
+                        pendingMoveEnded = true
+                    } else if (gestureIsHolding) {
+                        val btn = gestureActiveDragButton
+                        resetGestureStateLocked(cancelPendingTap = true)
+                        if (btn != 0 && canEmit) {
+                            pendingDragEndedButton = btn
+                        } else {
+                            pendingMoveEnded = true
+                        }
+                    } else if (gestureIsFingerDown) {
+                        val wasSecondTap = gestureIsSecondTap
+                        val durationMs = (nowUptime - gestureDownTimeMs).coerceAtLeast(0L)
+                        val maxDisp = gestureFinger1MaxDispPx
+                        val totalMove = gestureTotalMovementPx
+                        val crossedSlop = gestureHasCrossedSlop
+                        val clickMode = ClickModeSettings.clickMode.value
+                        resetGestureStateLocked(cancelPendingTap = false)
+
+                        if (canEmit &&
+                            clickMode == ClickMode.SEIMBANG &&
+                            wasSecondTap &&
+                            durationMs < PointerConfig.holdThresholdMs &&
+                            maxDisp < PointerConfig.tapSlopPx &&
+                            totalMove < PointerConfig.tapSlopPx &&
+                            !crossedSlop
+                        ) {
+                            pendingRightClick = true
+                        } else if (canEmit &&
+                            (clickMode == ClickMode.CEPAT || !wasSecondTap) &&
+                            durationMs < PointerConfig.tapMaxDurationMs &&
+                            maxDisp < PointerConfig.tapSlopPx &&
+                            totalMove < PointerConfig.tapSlopPx &&
+                            !crossedSlop
+                        ) {
+                            if (clickMode == ClickMode.CEPAT) {
+                                pendingLeftClick = true
+                            } else {
+                                scheduleSingleTapLocked(sessionId)
+                                pendingMoveEnded = true
+                            }
+                        } else {
+                            pendingMoveEnded = true
+                        }
+                    }
+                }
             }
         }
 
+        if (pendingMoveStarted) {
+            callbacks.onMoveStarted()
+        }
         if (pendingMoveDx != 0f || pendingMoveDy != 0f) {
-            onRelativeMouseMove(pendingMoveDx, pendingMoveDy)
+            callbacks.onRelativeMouseMove(pendingMoveDx, pendingMoveDy)
+        }
+        if (pendingScrollV != 0f) {
+            callbacks.onScroll(pendingScrollV)
+        }
+        if (pendingLeftClick) {
+            callbacks.onLeftClick()
+        }
+        if (pendingRightClick) {
+            callbacks.onRightClick()
+        }
+        if (pendingDragEndedButton != 0) {
+            callbacks.onDragEnded(pendingDragEndedButton)
+        }
+        if (pendingMoveEnded) {
+            callbacks.onMoveEnded()
         }
     }
 
