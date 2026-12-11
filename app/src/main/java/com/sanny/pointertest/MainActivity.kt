@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.text.TextUtils
+import android.view.View
 import android.widget.SeekBar
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -145,6 +146,8 @@ class MainActivity : AppCompatActivity() {
         updateHoverRealtimeSwitch(HoverRealtimeSettings.read(this))
         updateClickModeSelection(ClickModeSettings.read(this))
         updateCameraSensitivityUi(ControllerConfigStore.cameraSensitivity.value)
+        updateUhidClickModeUi(ControllerConfigStore.uhidClickMode.value)
+        updateUhidDoubleTapWaitUi(ControllerConfigStore.uhidDoubleTapWaitMs.value)
     }
 
     override fun onDestroy() {
@@ -387,6 +390,32 @@ class MainActivity : AppCompatActivity() {
 
             override fun onStopTrackingTouch(seekBar: SeekBar?) {}
         })
+
+        updateUhidClickModeUi(ControllerConfigStore.uhidClickMode.value)
+        binding.cardUhidClickDoubleTap.setOnClickListener {
+            ControllerConfigStore.setUhidClickMode(this, UhidClickMode.DOUBLE_TAP)
+        }
+        binding.cardUhidClickInstant.setOnClickListener {
+            ControllerConfigStore.setUhidClickMode(this, UhidClickMode.INSTANT)
+        }
+
+        updateUhidDoubleTapWaitUi(ControllerConfigStore.uhidDoubleTapWaitMs.value)
+        binding.seekUhidDoubleTapWait.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                val waitMs = ControllerConfigStore.MIN_UHID_DOUBLE_TAP_WAIT_MS + (progress * 10)
+                binding.tvUhidDoubleTapWaitValue.text = getString(
+                    R.string.controller_double_tap_wait_value,
+                    waitMs
+                )
+                if (fromUser) {
+                    ControllerConfigStore.setUhidDoubleTapWaitMs(this@MainActivity, waitMs)
+                }
+            }
+
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        })
     }
 
     private fun startControllerAction(target: PendingStartTarget) {
@@ -556,6 +585,48 @@ class MainActivity : AppCompatActivity() {
                 updateCameraSensitivityUi(sens)
             }
         }
+
+        lifecycleScope.launch {
+            ControllerConfigStore.uhidClickMode.collect { mode ->
+                updateUhidClickModeUi(mode)
+            }
+        }
+
+        lifecycleScope.launch {
+            ControllerConfigStore.uhidDoubleTapWaitMs.collect { waitMs ->
+                updateUhidDoubleTapWaitUi(waitMs)
+            }
+        }
+    }
+
+    private fun updateUhidClickModeUi(mode: UhidClickMode) {
+        val selectedBg = ContextCompat.getColor(this, R.color.oneui_primary)
+        val unselectedBg = ContextCompat.getColor(this, R.color.oneui_mode_unselected_bg)
+        val selectedText = ContextCompat.getColor(this, R.color.oneui_on_primary)
+        val unselectedText = ContextCompat.getColor(this, R.color.oneui_text_primary)
+
+        val isInstant = (mode == UhidClickMode.INSTANT)
+        binding.cardUhidClickDoubleTap.setCardBackgroundColor(if (!isInstant) selectedBg else unselectedBg)
+        binding.tvUhidClickDoubleTap.setTextColor(if (!isInstant) selectedText else unselectedText)
+        binding.cardUhidClickDoubleTap.isSelected = !isInstant
+
+        binding.cardUhidClickInstant.setCardBackgroundColor(if (isInstant) selectedBg else unselectedBg)
+        binding.tvUhidClickInstant.setTextColor(if (isInstant) selectedText else unselectedText)
+        binding.cardUhidClickInstant.isSelected = isInstant
+
+        binding.layoutUhidDoubleTapWait.visibility = if (isInstant) View.GONE else View.VISIBLE
+    }
+
+    private fun updateUhidDoubleTapWaitUi(waitMs: Int) {
+        val progress = ((waitMs - ControllerConfigStore.MIN_UHID_DOUBLE_TAP_WAIT_MS) / 10)
+            .coerceIn(0, 18)
+        if (binding.seekUhidDoubleTapWait.progress != progress) {
+            binding.seekUhidDoubleTapWait.progress = progress
+        }
+        binding.tvUhidDoubleTapWaitValue.text = getString(
+            R.string.controller_double_tap_wait_value,
+            waitMs
+        )
     }
 
     private fun updateCameraSensitivityUi(sensitivity: Float) {

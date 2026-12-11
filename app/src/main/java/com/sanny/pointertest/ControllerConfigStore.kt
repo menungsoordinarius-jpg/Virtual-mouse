@@ -8,6 +8,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlin.math.roundToInt
 
+enum class UhidClickMode {
+    DOUBLE_TAP,
+    INSTANT
+}
+
 object ControllerStateController {
     private val _isControllerOn = MutableStateFlow(false)
     val isControllerOn: StateFlow<Boolean> = _isControllerOn.asStateFlow()
@@ -86,16 +91,28 @@ object ControllerConfigStore {
     private const val PREFS_NAME = "controller_layout_prefs"
     private const val KEY_LAYOUT_JSON = "buttons_layout_json"
     private const val KEY_CAMERA_SENSITIVITY = "camera_sensitivity"
+    private const val KEY_UHID_CLICK_MODE = "uhid_click_mode"
+    private const val KEY_UHID_DOUBLE_TAP_WAIT_MS = "uhid_double_tap_wait_ms"
 
     const val MIN_CAMERA_SENSITIVITY = 0.2f
     const val MAX_CAMERA_SENSITIVITY = 3.0f
     const val DEFAULT_CAMERA_SENSITIVITY = 1.0f
+
+    const val MIN_UHID_DOUBLE_TAP_WAIT_MS = 120
+    const val MAX_UHID_DOUBLE_TAP_WAIT_MS = 300
+    const val DEFAULT_UHID_DOUBLE_TAP_WAIT_MS = 180
 
     private val _buttons = MutableStateFlow<List<ControllerButtonConfig>>(emptyList())
     val buttons: StateFlow<List<ControllerButtonConfig>> = _buttons.asStateFlow()
 
     private val _cameraSensitivity = MutableStateFlow(DEFAULT_CAMERA_SENSITIVITY)
     val cameraSensitivity: StateFlow<Float> = _cameraSensitivity.asStateFlow()
+
+    private val _uhidClickMode = MutableStateFlow(UhidClickMode.DOUBLE_TAP)
+    val uhidClickMode: StateFlow<UhidClickMode> = _uhidClickMode.asStateFlow()
+
+    private val _uhidDoubleTapWaitMs = MutableStateFlow(DEFAULT_UHID_DOUBLE_TAP_WAIT_MS)
+    val uhidDoubleTapWaitMs: StateFlow<Int> = _uhidDoubleTapWaitMs.asStateFlow()
 
     @Volatile
     private var isInitialized = false
@@ -119,6 +136,16 @@ object ControllerConfigStore {
         }
         val storedSensitivity = prefs.getFloat(KEY_CAMERA_SENSITIVITY, DEFAULT_CAMERA_SENSITIVITY)
         _cameraSensitivity.value = normalizeSensitivity(storedSensitivity)
+
+        val storedClickMode = prefs.getString(KEY_UHID_CLICK_MODE, UhidClickMode.DOUBLE_TAP.name)
+        _uhidClickMode.value = if (storedClickMode == UhidClickMode.INSTANT.name) {
+            UhidClickMode.INSTANT
+        } else {
+            UhidClickMode.DOUBLE_TAP
+        }
+        val storedWaitMs = prefs.getInt(KEY_UHID_DOUBLE_TAP_WAIT_MS, DEFAULT_UHID_DOUBLE_TAP_WAIT_MS)
+        _uhidDoubleTapWaitMs.value = normalizeDoubleTapWaitMs(storedWaitMs)
+
         _buttons.value = loaded
         isInitialized = true
         return loaded
@@ -129,6 +156,27 @@ object ControllerConfigStore {
         _cameraSensitivity.value = normalized
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().putFloat(KEY_CAMERA_SENSITIVITY, normalized).apply()
+    }
+
+    fun setUhidClickMode(context: Context, mode: UhidClickMode) {
+        val prev = _uhidClickMode.value
+        _uhidClickMode.value = mode
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putString(KEY_UHID_CLICK_MODE, mode.name).apply()
+        if (prev != mode) {
+            Logger.log("Controller", "Cara klik UHID=${mode.name}")
+        }
+    }
+
+    fun setUhidDoubleTapWaitMs(context: Context, waitMs: Int) {
+        val normalized = normalizeDoubleTapWaitMs(waitMs)
+        _uhidDoubleTapWaitMs.value = normalized
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putInt(KEY_UHID_DOUBLE_TAP_WAIT_MS, normalized).apply()
+    }
+
+    private fun normalizeDoubleTapWaitMs(waitMs: Int): Int {
+        return waitMs.coerceIn(MIN_UHID_DOUBLE_TAP_WAIT_MS, MAX_UHID_DOUBLE_TAP_WAIT_MS)
     }
 
     private fun normalizeSensitivity(value: Float): Float {

@@ -49,6 +49,12 @@
     <string name="action_controller_edit_done">Selesai Edit</string>
     <string name="controller_camera_sensitivity">Sensitivitas Kamera</string>
     <string name="controller_camera_sensitivity_value">%.1fx</string>
+    <string name="controller_click_mode">Cara klik</string>
+    <string name="controller_click_mode_double_tap">Ketuk 2x</string>
+    <string name="controller_click_mode_instant">Instan</string>
+    <string name="controller_double_tap_wait">Waktu tunggu ketuk 2x</string>
+    <string name="controller_double_tap_wait_value">%d ms</string>
+    <string name="controller_click_mode_helper">Ketuk 2x: ketuk = klik kiri, ketuk dua kali = klik kanan. Instan: ketuk 1 jari = klik kiri langsung, ketuk 2 jari = klik kanan.</string>
     <string name="controller_helper">Tombol melayang &amp; mouse virtual UHID (kamera relatif + klik/drag) hanya aktif saat Controller ON. Saat OFF, Mode Mouse kembali normal.</string>
 
     <string name="option_hover_realtime">Hover real-time (mode mouse)</string>

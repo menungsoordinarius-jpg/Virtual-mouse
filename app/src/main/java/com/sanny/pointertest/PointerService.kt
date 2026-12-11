@@ -77,9 +77,10 @@ class PointerService : Service() {
 
         private const val ZONE_NOT_TOUCHABLE_TIMEOUT_MS = 30_000L
         private const val POST_RESTORE_INJECT_DELAY_MS = 40L
-        private const val UHID_TAP_PRE_CLICK_DELAY_MS = 120L
-        private const val UHID_TAP_PRESS_HOLD_MS = 50L
-        private const val UHID_FLAG_POST_RELEASE_DELAY_MS = 150L
+        private const val UHID_TAP_PRE_CLICK_DELAY_MS = 60L
+        private const val UHID_TAP_PRESS_HOLD_MS = 40L
+        private const val UHID_DRAG_PRE_CLICK_DELAY_MS = 120L
+        private const val UHID_FLAG_POST_RELEASE_DELAY_MS = 60L
 
         private val _windowTypeStatus = MutableStateFlow("Tidak aktif")
         val windowTypeStatus: StateFlow<String> = _windowTypeStatus.asStateFlow()
@@ -127,6 +128,7 @@ class PointerService : Service() {
                 ) {
                     return@post
                 }
+                svc.uhidSwipeActive = true
                 svc.uhidFlagRestoreJob?.cancel()
                 svc.uhidFlagRestoreJob = null
                 svc.zoneDisabledByUhidClickOrDrag = true
@@ -144,6 +146,7 @@ class PointerService : Service() {
             if (svc.isServiceDestroyed) return false
             svc.mainHandler.post {
                 if (svc.isServiceDestroyed) return@post
+                svc.uhidSwipeActive = false
                 if (!svc.isUhidMouseRoutingActive() || !ControllerStateController.isRawTouchMouseActive.value) {
                     svc.cancelUhidFlagRestoreAndRestoreNow("controller/UHID nonaktif")
                     return@post
@@ -152,13 +155,9 @@ class PointerService : Service() {
                     svc.uhidPendingClickCount.get() == 0 &&
                     !svc.uhidDragPendingStart &&
                     svc.activeUhidDragButtonInQueue == 0 &&
-                    svc.zoneDisabledByUhidClickOrDrag &&
                     !ControllerStateController.hasRawTouchFingerDown.value
                 ) {
-                    svc.scheduleUhidFlagRestoreAfterDelay(
-                        PointerConfig.flagReleaseDelayMs,
-                        "jari terangkat"
-                    )
+                    svc.cancelUhidFlagRestoreAndRestoreNow("jari terangkat")
                 }
             }
             return true
@@ -291,6 +290,8 @@ class PointerService : Service() {
     private var activeUhidDragButtonInQueue: Int = 0
     @Volatile
     private var uhidDragAwaitingRawFingerUp: Boolean = false
+    @Volatile
+    private var uhidSwipeActive: Boolean = false
     private var uhidDragWatcherJob: Job? = null
     private var uhidFlagRestoreJob: Job? = null
     private var isTouchActiveInZone: Boolean = false
@@ -856,6 +857,7 @@ class PointerService : Service() {
             uhidDragPendingStart = false
             activeUhidDragButtonInQueue = 0
             uhidDragAwaitingRawFingerUp = false
+            uhidSwipeActive = false
             if (zoneDisabledByUhidClickOrDrag) {
                 ControllerService.setUhidTouchMouseButton(MotionEvent.BUTTON_PRIMARY, false)
                 ControllerService.setUhidTouchMouseButton(MotionEvent.BUTTON_SECONDARY, false)
@@ -2655,7 +2657,7 @@ class PointerService : Service() {
                                         if (remainingClicks == 0 &&
                                             !uhidDragPendingStart &&
                                             activeUhidDragButtonInQueue == 0 &&
-                                            !ControllerStateController.hasRawTouchFingerDown.value
+                                            !uhidSwipeActive
                                         ) {
                                             scheduleUhidFlagRestoreAfterDelay(
                                                 UHID_FLAG_POST_RELEASE_DELAY_MS,
@@ -2715,7 +2717,7 @@ class PointerService : Service() {
                         try {
                             tempDisabledZone = enableZoneNotTouchableAndWaitOnIo(
                                 "mulai drag $btnLabel",
-                                UHID_TAP_PRE_CLICK_DELAY_MS
+                                UHID_DRAG_PRE_CLICK_DELAY_MS
                             )
                             if (tempDisabledZone &&
                                 !isServiceDestroyed &&
@@ -2800,6 +2802,7 @@ class PointerService : Service() {
                 uhidDragPendingStart = false
                 activeUhidDragButtonInQueue = 0
                 uhidDragAwaitingRawFingerUp = false
+                uhidSwipeActive = false
                 withContext(Dispatchers.Main) {
                     cancelUhidFlagRestoreAndRestoreNow("antrean berhenti")
                 }
@@ -2926,16 +2929,17 @@ class PointerService : Service() {
 
     private suspend fun enableZoneNotTouchableAndWaitOnIo(
         reason: String,
-        postCommitDelayMs: Long = 16L
+        targetDelayMs: Long = UHID_TAP_PRE_CLICK_DELAY_MS
     ): Boolean {
-        val appliedOnMain = withContext(Dispatchers.Main) {
-            if (isServiceDestroyed) return@withContext false
-            val lp = touchZoneLayoutParams ?: return@withContext false
-            if (touchZoneView == null) return@withContext false
+        val flagAppliedAtMs = withContext(Dispatchers.Main) {
+            if (isServiceDestroyed) return@withContext null
+            val lp = touchZoneLayoutParams ?: return@withContext null
+            if (touchZoneView == null) return@withContext null
 
             uhidFlagRestoreJob?.cancel()
             uhidFlagRestoreJob = null
             zoneDisabledByUhidClickOrDrag = true
+            val appliedAtMs = SystemClock.uptimeMillis()
             applyZoneTouchableOnMain(
                 touchable = false,
                 logTag = "Mouse",
@@ -2945,18 +2949,23 @@ class PointerService : Service() {
                 ((lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0)
             if (!flagSet) {
                 zoneDisabledByUhidClickOrDrag = false
-                return@withContext false
+                return@withContext null
             }
-            awaitTouchZoneLayoutCommitOnMain()
+            if (!awaitTouchZoneLayoutCommitOnMain()) {
+                return@withContext null
+            }
+            appliedAtMs
         }
-        if (!appliedOnMain || isServiceDestroyed) {
+        if (flagAppliedAtMs == null || isServiceDestroyed) {
             withContext(NonCancellable + Dispatchers.Main) {
                 cancelUhidFlagRestoreAndRestoreNow("batal menerapkan flag ($reason)")
             }
             return false
         }
-        if (postCommitDelayMs > 0L) {
-            delay(postCommitDelayMs)
+        val elapsedMs = (SystemClock.uptimeMillis() - flagAppliedAtMs).coerceAtLeast(0L)
+        val remainingDelayMs = (targetDelayMs - elapsedMs).coerceAtLeast(0L)
+        if (remainingDelayMs > 0L) {
+            delay(remainingDelayMs)
         }
         return !isServiceDestroyed
     }
@@ -2987,11 +2996,11 @@ class PointerService : Service() {
             restoreUhidClickOrDragZoneTouchable("controller/UHID nonaktif ($reason)")
             return
         }
-        if (uhidClickInProgress ||
+        if (uhidSwipeActive ||
+            uhidClickInProgress ||
             uhidPendingClickCount.get() > 0 ||
             uhidDragPendingStart ||
-            activeUhidDragButtonInQueue != 0 ||
-            ControllerStateController.hasRawTouchFingerDown.value
+            activeUhidDragButtonInQueue != 0
         ) {
             return
         }
@@ -2999,14 +3008,13 @@ class PointerService : Service() {
             return
         }
 
-        val targetDelay = delayMs.coerceAtLeast(0L)
+        val targetDelay = delayMs.coerceIn(0L, UHID_FLAG_POST_RELEASE_DELAY_MS)
         lateinit var launchedJob: Job
         launchedJob = serviceScope.launch(start = CoroutineStart.LAZY) {
             try {
                 val interrupted = if (targetDelay > 0L) {
                     withTimeoutOrNull(targetDelay) {
                         merge(
-                            ControllerStateController.hasRawTouchFingerDown,
                             ControllerStateController.isRawTouchMouseActive,
                             ControllerStateController.isUhidMouseActive,
                             ControllerStateController.isControllerOn,
@@ -3014,7 +3022,7 @@ class PointerService : Service() {
                             PointerModeController.mode
                         ).first {
                             isServiceDestroyed ||
-                                ControllerStateController.hasRawTouchFingerDown.value ||
+                                uhidSwipeActive ||
                                 uhidClickInProgress ||
                                 uhidPendingClickCount.get() > 0 ||
                                 uhidDragPendingStart ||
@@ -3037,7 +3045,7 @@ class PointerService : Service() {
                     return@launch
                 }
                 if (interrupted ||
-                    ControllerStateController.hasRawTouchFingerDown.value ||
+                    uhidSwipeActive ||
                     uhidClickInProgress ||
                     uhidPendingClickCount.get() > 0 ||
                     uhidDragPendingStart ||
@@ -3107,6 +3115,7 @@ class PointerService : Service() {
     private fun restoreZoneTouchableOnCleanup(logIfMouseWasDisabled: Boolean) {
         uhidFlagRestoreJob?.cancel()
         uhidFlagRestoreJob = null
+        uhidSwipeActive = false
         val wasMouseDisabled = zoneDisabledByMouseTouch || zoneDisabledByUhidClickOrDrag
         zoneDisabledByNoHole = false
         zoneDisabledByMouseTouch = false
@@ -3499,6 +3508,7 @@ class PointerService : Service() {
     private fun observeUhidMouseActive() {
         serviceScope.launch {
             var lastUseHardwareCursor: Boolean? = null
+            var lastUseRawGetevent: Boolean? = null
             combine(
                 ControllerStateController.isUhidMouseActive,
                 ControllerStateController.isControllerOn,
@@ -3520,12 +3530,14 @@ class PointerService : Service() {
                         uhidFlagRestoreJob != null ||
                         uhidDragWatcherJob != null ||
                         uhidDragPendingStart ||
-                        activeUhidDragButtonInQueue != 0
+                        activeUhidDragButtonInQueue != 0 ||
+                        uhidSwipeActive
                     ) {
                         uhidDragWatcherJob?.cancel()
                         uhidDragWatcherJob = null
                         uhidDragPendingStart = false
                         uhidDragAwaitingRawFingerUp = false
+                        uhidSwipeActive = false
                         activeUhidDragButtonInQueue = 0
                         ControllerService.setUhidTouchMouseButton(MotionEvent.BUTTON_PRIMARY, false)
                         ControllerService.setUhidTouchMouseButton(MotionEvent.BUTTON_SECONDARY, false)
@@ -3546,12 +3558,17 @@ class PointerService : Service() {
                     uhidDragPendingStart = false
                     activeUhidDragButtonInQueue = 0
                     uhidDragAwaitingRawFingerUp = false
+                    uhidSwipeActive = false
                     if (hadPendingClickOrDrag) {
                         ControllerService.setUhidTouchMouseButton(MotionEvent.BUTTON_PRIMARY, false)
                         ControllerService.setUhidTouchMouseButton(MotionEvent.BUTTON_SECONDARY, false)
                         cancelUhidFlagRestoreAndRestoreNow("controller/UHID nonaktif")
                     }
                     touchZoneView?.updatePointerHole(engine.pointerX, engine.pointerY)
+                }
+                if (lastUseRawGetevent != useRawGetevent) {
+                    lastUseRawGetevent = useRawGetevent
+                    touchZoneView?.requestLayout()
                 }
                 if (lastUseHardwareCursor != useHardwareCursor &&
                     (lastUseHardwareCursor != null || useHardwareCursor)

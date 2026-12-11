@@ -182,7 +182,7 @@ class TouchGeteventDiagnosticMonitor(
     fun start() {
         stop()
 
-        ClickModeSettings.read(appContext)
+        ControllerConfigStore.ensureLoaded(appContext)
         val stopFlag = AtomicBoolean(false)
         val sessionId: Long
         synchronized(lifecycleLock) {
@@ -446,7 +446,11 @@ class TouchGeteventDiagnosticMonitor(
             }
         }
         pendingSingleTapRunnable = r
-        gestureHandler.postDelayed(r, PointerConfig.doubleTapWindowMs)
+        val waitMs = ControllerConfigStore.uhidDoubleTapWaitMs.value.toLong().coerceIn(
+            ControllerConfigStore.MIN_UHID_DOUBLE_TAP_WAIT_MS.toLong(),
+            ControllerConfigStore.MAX_UHID_DOUBLE_TAP_WAIT_MS.toLong()
+        )
+        gestureHandler.postDelayed(r, waitMs)
     }
 
     private fun invalidatePreviousScreenAnchorsLocked() {
@@ -942,8 +946,8 @@ class TouchGeteventDiagnosticMonitor(
                             !isTwoFingerScrolling &&
                             !gestureIgnoreUntilAllUp
                         ) {
-                            val clickMode = ClickModeSettings.clickMode.value
-                            val hasPendingTap = (clickMode == ClickMode.SEIMBANG) && (pendingSingleTapRunnable != null)
+                            val clickMode = ControllerConfigStore.uhidClickMode.value
+                            val hasPendingTap = (clickMode == UhidClickMode.DOUBLE_TAP) && (pendingSingleTapRunnable != null)
                             cancelPendingSingleTapLocked()
                             cancelHoldLocked()
                             cancelTwoFingerHoldLocked()
@@ -1251,11 +1255,11 @@ class TouchGeteventDiagnosticMonitor(
                         val maxDisp = gestureFinger1MaxDispPx
                         val totalMove = gestureTotalMovementPx
                         val crossedSlop = gestureHasCrossedSlop
-                        val clickMode = ClickModeSettings.clickMode.value
+                        val clickMode = ControllerConfigStore.uhidClickMode.value
                         resetGestureStateLocked(cancelPendingTap = false)
 
                         if (canEmit &&
-                            clickMode == ClickMode.SEIMBANG &&
+                            clickMode == UhidClickMode.DOUBLE_TAP &&
                             wasSecondTap &&
                             durationMs < PointerConfig.holdThresholdMs &&
                             maxDisp < PointerConfig.tapSlopPx &&
@@ -1264,13 +1268,13 @@ class TouchGeteventDiagnosticMonitor(
                         ) {
                             pendingRightClick = true
                         } else if (canEmit &&
-                            (clickMode == ClickMode.CEPAT || !wasSecondTap) &&
+                            (clickMode == UhidClickMode.INSTANT || !wasSecondTap) &&
                             durationMs < PointerConfig.tapMaxDurationMs &&
                             maxDisp < PointerConfig.tapSlopPx &&
                             totalMove < PointerConfig.tapSlopPx &&
                             !crossedSlop
                         ) {
-                            if (clickMode == ClickMode.CEPAT) {
+                            if (clickMode == UhidClickMode.INSTANT) {
                                 pendingLeftClick = true
                             } else {
                                 scheduleSingleTapLocked(sessionId)

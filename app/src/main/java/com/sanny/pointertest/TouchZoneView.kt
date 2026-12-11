@@ -329,26 +329,30 @@ class TouchZoneView(
             val region = touchableRegionField?.get(insets) as? Region ?: return
             region.set(0, 0, zoneWidth, zoneHeight)
 
-            val cx = holePointerX.toInt()
-            val cy = holePointerY.toInt()
-            val left = cx - HOLE_HALF_SIZE_PX
-            val top = cy - HOLE_HALF_SIZE_PX
-            val right = cx + HOLE_HALF_SIZE_PX
-            val bottom = cy + HOLE_HALF_SIZE_PX
-
-            if (right > 0 && left < zoneWidth && bottom > 0 && top < zoneHeight) {
-                // Kotak 8x8 px berpusat di (pointerX, pointerY), dibatasi di dalam jendela zona
-                holeRect.set(
-                    left.coerceIn(0, zoneWidth),
-                    top.coerceIn(0, zoneHeight),
-                    right.coerceIn(0, zoneWidth),
-                    bottom.coerceIn(0, zoneHeight)
-                )
-                if (!holeRect.isEmpty) {
-                    region.op(holeRect, Region.Op.DIFFERENCE)
-                }
-            } else {
+            if (isExternalRawTouchActiveProvider?.invoke() == true) {
                 holeRect.setEmpty()
+            } else {
+                val cx = holePointerX.toInt()
+                val cy = holePointerY.toInt()
+                val left = cx - HOLE_HALF_SIZE_PX
+                val top = cy - HOLE_HALF_SIZE_PX
+                val right = cx + HOLE_HALF_SIZE_PX
+                val bottom = cy + HOLE_HALF_SIZE_PX
+
+                if (right > 0 && left < zoneWidth && bottom > 0 && top < zoneHeight) {
+                    // Kotak 8x8 px berpusat di (pointerX, pointerY), dibatasi di dalam jendela zona
+                    holeRect.set(
+                        left.coerceIn(0, zoneWidth),
+                        top.coerceIn(0, zoneHeight),
+                        right.coerceIn(0, zoneWidth),
+                        bottom.coerceIn(0, zoneHeight)
+                    )
+                    if (!holeRect.isEmpty) {
+                        region.op(holeRect, Region.Op.DIFFERENCE)
+                    }
+                } else {
+                    holeRect.setEmpty()
+                }
             }
 
             if (!keyboardHoleRect.isEmpty) {
