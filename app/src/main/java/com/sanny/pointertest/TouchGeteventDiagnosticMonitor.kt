@@ -11,7 +11,7 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Monitor diagnostik sementara (v1.7):
+ * Monitor diagnostik (v1.7):
  * Menjalankan "getevent -lt" pada perangkat touchscreen (prioritas gcore) lewat Shizuku.newProcess
  * di thread terpisah dan hanya mencatat ke log: kapan jari turun, jumlah event per 200 ms,
  * kapan jari diangkat, dan jedanya. Tidak memengaruhi pergerakan mouse atau fitur lain.
@@ -79,7 +79,7 @@ class TouchGeteventDiagnosticMonitor {
             sessionId = ++activeSessionId
             activeStopFlag = stopFlag
         }
-        resetTouchStateLockedWrap()
+        resetTouchState()
 
         val worker = Thread({
             runDiagnosticSession(sessionId, stopFlag)
@@ -133,10 +133,10 @@ class TouchGeteventDiagnosticMonitor {
         joinQuietly(tickT, 200L)
         joinQuietly(worker, 350L)
         joinQuietly(errT, 200L)
-        resetTouchStateLockedWrap()
+        resetTouchState()
     }
 
-    private fun resetTouchStateLockedWrap() {
+    private fun resetTouchState() {
         synchronized(statsLock) {
             currentSlot = 0
             activeSlots.clear()
@@ -251,7 +251,7 @@ class TouchGeteventDiagnosticMonitor {
             return
         }
 
-        Logger.log("GeteventDiag", "Mulai stream: $startedCmdLabel (mode diagnostik saja, tidak menggerakkan mouse)")
+        Logger.log("GeteventDiag", "Mulai stream: $startedCmdLabel (diagnostik saja, tidak menggerakkan mouse)")
         errReader.start()
         ticker.start()
 
@@ -491,9 +491,7 @@ class TouchGeteventDiagnosticMonitor {
             }
 
             if (upTrigger != null && isTouching && (isEvSyn || upTrigger == "BTN_TOUCH_UP" || activeSlots.isEmpty())) {
-                // Tunggu SYN_REPORT jika baru menerima ABS_MT_TRACKING_ID_LIFT / BTN_TOUCH_UP agar event penutup ikut terhitung
-                val finalizeNow = isEvSyn
-                if (finalizeNow) {
+                if (isEvSyn) {
                     isTouching = false
                     lastUpUptimeMs = nowUptimeMs
                     lastUpKernelMs = kernelMs
