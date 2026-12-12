@@ -7,21 +7,29 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
-            - name: Pastikan debug keystore dari repo ada
-              run: |
-                test -f debug.keystore || { echo "debug.keystore tidak ada di repo. Build dihentikan, tidak membuat yang baru."; exit 1; }
-      - uses: actions/upload-artifact@v4
-        with:
-          name: debug-keystore
-          path: debug.keystore
+
+      - name: Periksa debug keystore dari repo
+        run: |
+          echo "File keystore yang dilacak git:"
+          git ls-files | grep -i keystore || echo "(tidak ada)"
+          echo "File keystore di folder kerja:"
+          find . -name "*.keystore" -not -path "./.git/*" || true
+          if [ ! -f debug.keystore ]; then
+            echo "::error::debug.keystore tidak ada di folder utama repo. Lihat daftar di atas untuk lokasi sebenarnya."
+            exit 1
+          fi
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 9.3.1
+
       - run: gradle assembleDebug --stacktrace
+
       - uses: actions/upload-artifact@v4
         with:
           name: app-debug
