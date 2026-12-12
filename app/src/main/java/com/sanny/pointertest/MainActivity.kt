@@ -146,6 +146,7 @@ class MainActivity : AppCompatActivity() {
         updateHoverRealtimeSwitch(HoverRealtimeSettings.read(this))
         updateClickModeSelection(ClickModeSettings.read(this))
         updateCameraSensitivityUi(ControllerConfigStore.cameraSensitivity.value)
+        updateButtonScaleUi(ControllerConfigStore.buttonScalePercent.value)
         updateUhidClickModeUi(ControllerConfigStore.uhidClickMode.value)
         updateUhidDoubleTapWaitUi(ControllerConfigStore.uhidDoubleTapWaitMs.value)
     }
@@ -391,6 +392,24 @@ class MainActivity : AppCompatActivity() {
             override fun onStopTrackingTouch(seekBar: SeekBar?) {}
         })
 
+        updateButtonScaleUi(ControllerConfigStore.buttonScalePercent.value)
+        binding.seekButtonScale.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                val scalePercent = ControllerConfigStore.MIN_BUTTON_SCALE_PERCENT + progress
+                binding.tvButtonScaleValue.text = getString(
+                    R.string.controller_button_scale_value,
+                    scalePercent
+                )
+                if (fromUser) {
+                    ControllerConfigStore.setButtonScalePercent(this@MainActivity, scalePercent)
+                }
+            }
+
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        })
+
         updateUhidClickModeUi(ControllerConfigStore.uhidClickMode.value)
         binding.cardUhidClickDoubleTap.setOnClickListener {
             ControllerConfigStore.setUhidClickMode(this, UhidClickMode.DOUBLE_TAP)
@@ -587,6 +606,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         lifecycleScope.launch {
+            ControllerConfigStore.buttonScalePercent.collect { scalePercent ->
+                updateButtonScaleUi(scalePercent)
+            }
+        }
+
+        lifecycleScope.launch {
             ControllerConfigStore.uhidClickMode.collect { mode ->
                 updateUhidClickModeUi(mode)
             }
@@ -640,6 +665,20 @@ class MainActivity : AppCompatActivity() {
             Locale.US,
             getString(R.string.controller_camera_sensitivity_value),
             sensitivity
+        )
+    }
+
+    private fun updateButtonScaleUi(scalePercent: Int) {
+        val maxProgress =
+            ControllerConfigStore.MAX_BUTTON_SCALE_PERCENT - ControllerConfigStore.MIN_BUTTON_SCALE_PERCENT
+        val progress = (scalePercent - ControllerConfigStore.MIN_BUTTON_SCALE_PERCENT)
+            .coerceIn(0, maxProgress)
+        if (binding.seekButtonScale.progress != progress) {
+            binding.seekButtonScale.progress = progress
+        }
+        binding.tvButtonScaleValue.text = getString(
+            R.string.controller_button_scale_value,
+            ControllerConfigStore.MIN_BUTTON_SCALE_PERCENT + progress
         )
     }
 

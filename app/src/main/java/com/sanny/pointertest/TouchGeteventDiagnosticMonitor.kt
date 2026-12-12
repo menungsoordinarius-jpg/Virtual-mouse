@@ -1,6 +1,7 @@
 package com.sanny.pointertest
 
 import android.content.Context
+import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Handler
@@ -11,6 +12,12 @@ import android.view.Display
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.WindowManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import rikka.shizuku.Shizuku
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -19,6 +26,7 @@ import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 /**
  * Pembaca sentuhan langsung dari "getevent -lt" (device touchscreen / gcore) lewat Shizuku.newProcess
@@ -111,11 +119,14 @@ class TouchGeteventDiagnosticMonitor(
 
     private var displayManager: DisplayManager? = null
     private var displayListener: DisplayManager.DisplayListener? = null
+    private var keyboardObserverScope: CoroutineScope? = null
+    private var keyboardObserverJob: Job? = null
 
-    // Geometri layar & range mentah (dilindungi touchLock)
+    // Geometri layar, area keyboard melayang, & range mentah (dilindungi touchLock)
     private var screenWidthPx = 1080
     private var screenHeightPx = 2400
     private var displayRotation = Surface.ROTATION_0
+    private val keyboardExclusionRect = Rect()
     private var rawMinX = 0
     private var rawMaxX = 1079
     private var rawMinY = 0
@@ -193,6 +204,7 @@ class TouchGeteventDiagnosticMonitor(
         resetTouchState()
         refreshDisplayGeometry()
         registerDisplayListener()
+        startKeyboardBoundsObserver()
 
         val worker = Thread({
             runGeteventSession(sessionId, stopFlag)
@@ -242,6 +254,7 @@ class TouchGeteventDiagnosticMonitor(
         }
 
         stopFlag?.set(true)
+        stopKeyboardBoundsObserver()
         unregisterDisplayListener()
 
         if (proc != null) {
@@ -535,6 +548,75 @@ class TouchGeteventDiagnosticMonitor(
             if (rotationChanged) {
                 invalidatePreviousScreenAnchorsLocked()
             }
+            val kbSnapshot = KeyboardDetector.getSnapshot()
+            updateKeyboardExclusionRectLocked(kbSnapshot.visible, kbSnapshot.bounds)
+        }
+    }
+
+    private fun startKeyboardBoundsObserver() {
+        stopKeyboardBoundsObserver()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val snapshot = KeyboardDetector.getSnapshot()
+        synchronized(touchLock) {
+            updateKeyboardExclusionRectLocked(snapshot.visible, snapshot.bounds)
+        }
+        val job = scope.launch {
+            KeyboardDetector.keyboardState.collect { state ->
+                synchronized(touchLock) {
+                    updateKeyboardExclusionRectLocked(state.visible, state.bounds)
+                }
+            }
+        }
+        synchronized(lifecycleLock) {
+            keyboardObserverScope = scope
+            keyboardObserverJob = job
+        }
+    }
+
+    private fun stopKeyboardBoundsObserver() {
+        val scope: CoroutineScope?
+        val job: Job?
+        synchronized(lifecycleLock) {
+            scope = keyboardObserverScope
+            job = keyboardObserverJob
+            keyboardObserverScope = null
+            keyboardObserverJob = null
+        }
+        job?.cancel()
+        scope?.cancel()
+    }
+
+    private fun updateKeyboardExclusionRectLocked(visible: Boolean, bounds: Rect) {
+        val kbHeight = bounds.height()
+        val isActive = visible &&
+            !bounds.isEmpty &&
+            kbHeight >= PointerConfig.keyboardMinHeightPx
+        if (!isActive) {
+            keyboardExclusionRect.setEmpty()
+            return
+        }
+        val w = screenWidthPx.coerceAtLeast(1)
+        val h = screenHeightPx.coerceAtLeast(1)
+        val isDocked = bounds.bottom >= (h - PointerConfig.keyboardDockedBottomTolerancePx) &&
+            bounds.width() >= (w * 0.9f)
+        if (isDocked) {
+            val pad = PointerConfig.keyboardHolePaddingPx
+            keyboardExclusionRect.set(
+                (bounds.left - pad).coerceIn(0, w),
+                (bounds.top - pad).coerceIn(0, h),
+                (bounds.right + pad).coerceIn(0, w),
+                (bounds.bottom + pad).coerceIn(0, h)
+            )
+        } else {
+            val density = appContext.resources.displayMetrics.density
+            val sideTopPad = maxOf(PointerConfig.keyboardHolePaddingPx, (24f * density).roundToInt())
+            val bottomPad = maxOf(PointerConfig.keyboardHolePaddingPx, (32f * density).roundToInt())
+            keyboardExclusionRect.set(
+                (bounds.left - sideTopPad).coerceIn(0, w),
+                (bounds.top - sideTopPad).coerceIn(0, h),
+                (bounds.right + sideTopPad).coerceIn(0, w),
+                (bounds.bottom + bottomPad).coerceIn(0, h)
+            )
         }
     }
 
@@ -830,7 +912,24 @@ class TouchGeteventDiagnosticMonitor(
                     prevSynKernelMs = kernelMs
                 }
 
+                if (ControllerStateController.isEditMode.value) {
+                    for (s in 0 until MAX_SLOTS) {
+                        val slot = slots[s]
+                        if (slot.isActive) {
+                            slot.decisionMade = true
+                            slot.ignoredAsButton = true
+                            slot.dirtyInFrame = false
+                        }
+                    }
+                    resetGestureStateLocked(cancelPendingTap = true)
+                    prevNonButtonMask = 0
+                    cameraSlot = -1
+                    ControllerStateController.setRawTouchFingerDown(false)
+                    return
+                }
+
                 val buttonRects = ControllerStateController.controllerButtonRects.value
+                val kbRect = keyboardExclusionRect
                 val canEmit = shouldEmitRawMouseMove()
                 var currNonButtonMask = 0
                 var unresolvedNonButtonDown = false
@@ -856,14 +955,16 @@ class TouchGeteventDiagnosticMonitor(
                         slot.decisionMade = true
                         val ix = sx.toInt()
                         val iy = sy.toInt()
-                        var hitButton = false
-                        for (i in 0 until buttonRects.size) {
-                            if (buttonRects[i].contains(ix, iy)) {
-                                hitButton = true
-                                break
+                        var hitIgnoredArea = !kbRect.isEmpty && kbRect.contains(ix, iy)
+                        if (!hitIgnoredArea) {
+                            for (i in 0 until buttonRects.size) {
+                                if (buttonRects[i].contains(ix, iy)) {
+                                    hitIgnoredArea = true
+                                    break
+                                }
                             }
                         }
-                        slot.ignoredAsButton = hitButton
+                        slot.ignoredAsButton = hitIgnoredArea
                         slot.prevScreenX = sx
                         slot.prevScreenY = sy
                     }

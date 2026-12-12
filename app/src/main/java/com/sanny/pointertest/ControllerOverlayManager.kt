@@ -10,6 +10,7 @@ import android.view.View
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import java.util.UUID
+import kotlin.math.roundToInt
 
 class ControllerOverlayManager(
     private val context: Context,
@@ -145,6 +146,11 @@ class ControllerOverlayManager(
         syncButtons(list)
     }
 
+    fun onButtonScaleChanged() {
+        if (!isShown) return
+        syncButtons(ControllerConfigStore.ensureLoaded(context))
+    }
+
     fun onJoysticksChanged(list: List<ControllerJoystickConfig>) {
         if (!isShown) return
         syncJoysticks(list)
@@ -198,8 +204,10 @@ class ControllerOverlayManager(
             closeConfigPanel()
         }
 
+        val scalePercent = ControllerConfigStore.buttonScalePercent.value
         for (cfg in list) {
-            val sizePx = dpToPx(cfg.sizeDp)
+            val effectiveSizeDp = ((cfg.sizeDp * scalePercent) / 100f).roundToInt().coerceAtLeast(20)
+            val sizePx = dpToPx(effectiveSizeDp)
             val maxX = (screenWidth - sizePx).coerceAtLeast(0)
             val maxY = (screenHeight - sizePx).coerceAtLeast(0)
             val targetX = (cfg.xRatio * maxX).toInt().coerceIn(0, maxX)
@@ -210,7 +218,7 @@ class ControllerOverlayManager(
 
             val existing = attachedButtons[cfg.id]
             if (existing != null && existing.wm === wm && existing.lp.type == layoutFlag) {
-                existing.view.updateConfig(cfg, isEditMode, isSelected)
+                existing.view.updateConfig(cfg, isEditMode, isSelected, scalePercent)
                 if (existing.lp.width != sizePx ||
                     existing.lp.height != sizePx ||
                     existing.lp.x != targetX ||
@@ -232,7 +240,7 @@ class ControllerOverlayManager(
                     attachedButtons.remove(cfg.id)
                 }
 
-                val view = createButtonView(cfg, isSelected)
+                val view = createButtonView(cfg, isSelected, scalePercent)
                 val lp = WindowManager.LayoutParams(
                     sizePx,
                     sizePx,
@@ -383,10 +391,11 @@ class ControllerOverlayManager(
 
     private fun createButtonView(
         cfg: ControllerButtonConfig,
-        isSelected: Boolean
+        isSelected: Boolean,
+        scalePercent: Int
     ): ControllerButtonView {
         return ControllerButtonView(context, cfg).apply {
-            updateConfig(cfg, isEditMode, isSelected)
+            updateConfig(cfg, isEditMode, isSelected, scalePercent)
             onPlayPress = { pressedConfig ->
                 dispatcher.onButtonPressed(pressedConfig)
             }
@@ -534,6 +543,9 @@ class ControllerOverlayManager(
                 } else {
                     ControllerConfigStore.removeButton(context, id)
                 }
+            },
+            onScaleClicked = {
+                openGlobalScalePanel()
             },
             onDoneClicked = {
                 ControllerService.exitEditMode(context)
@@ -692,13 +704,14 @@ class ControllerOverlayManager(
             panelWidth,
             WindowManager.LayoutParams.WRAP_CONTENT,
             layoutFlag,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.CENTER
             height = WindowManager.LayoutParams.WRAP_CONTENT
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
         }
 
         // Batasi tinggi agar nyaman di layar lanskap game
@@ -716,6 +729,47 @@ class ControllerOverlayManager(
             configPanelWm = wm
         } catch (t: Throwable) {
             Logger.log("Controller", "Gagal membuka panel atur tombol: ${t.message}")
+        }
+    }
+
+    private fun openGlobalScalePanel() {
+        closeAddChooser()
+        closeConfigPanel()
+        val (targetWm, layoutFlag) = resolveTarget()
+        val wm = targetWm ?: return
+
+        val panel = ControllerEditorPanelView.createGlobalScalePanel(
+            baseContext = context,
+            initialScalePercent = ControllerConfigStore.buttonScalePercent.value,
+            onScaleChanged = { newScale ->
+                ControllerConfigStore.setButtonScalePercent(context, newScale)
+            },
+            onClose = {
+                closeConfigPanel()
+            }
+        )
+
+        val panelWidth = dpToPx(310).coerceAtMost((screenWidth * 0.9f).toInt())
+        val lp = WindowManager.LayoutParams(
+            panelWidth,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            layoutFlag,
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.CENTER
+            height = WindowManager.LayoutParams.WRAP_CONTENT
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
+        }
+
+        try {
+            wm.addView(panel, lp)
+            configPanelView = panel
+            configPanelWm = wm
+        } catch (t: Throwable) {
+            Logger.log("Controller", "Gagal membuka panel skala tombol: ${t.message}")
         }
     }
 

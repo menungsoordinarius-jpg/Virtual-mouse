@@ -49,6 +49,8 @@
     <string name="action_controller_edit_done">Selesai Edit</string>
     <string name="controller_camera_sensitivity">Sensitivitas Kamera</string>
     <string name="controller_camera_sensitivity_value">%.1fx</string>
+    <string name="controller_button_scale">Skala semua tombol</string>
+    <string name="controller_button_scale_value">%d%%</string>
     <string name="controller_click_mode">Cara klik</string>
     <string name="controller_click_mode_double_tap">Ketuk 2x</string>
     <string name="controller_click_mode_instant">Instan</string>

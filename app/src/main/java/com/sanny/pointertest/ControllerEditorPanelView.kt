@@ -19,6 +19,7 @@ import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
@@ -39,6 +40,7 @@ object ControllerEditorPanelView {
         onAddClicked: () -> Unit,
         onConfigClicked: () -> Unit,
         onDeleteClicked: () -> Unit,
+        onScaleClicked: () -> Unit,
         onDoneClicked: () -> Unit,
         onDragToolbar: (Float, Float) -> Unit
     ): Pair<View, (Boolean) -> Unit> {
@@ -54,17 +56,21 @@ object ControllerEditorPanelView {
             strokeColor = Color.parseColor("#55FFFFFF")
         }
 
+        val hScroll = HorizontalScrollView(ctx).apply {
+            isHorizontalScrollBarEnabled = false
+        }
+
         val row = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), dp(6), dp(10), dp(6))
+            setPadding(dp(8), dp(6), dp(8), dp(6))
         }
 
         val dragHandle = TextView(ctx).apply {
             text = "⋮⋮"
             setTextColor(Color.parseColor("#AAFFFFFF"))
             textSize = 16f
-            setPadding(dp(6), dp(8), dp(8), dp(8))
+            setPadding(dp(4), dp(8), dp(6), dp(8))
         }
         var lastX = 0f
         var lastY = 0f
@@ -98,7 +104,7 @@ object ControllerEditorPanelView {
                 minimumWidth = 0
                 minHeight = dp(38)
                 minimumHeight = dp(38)
-                setPadding(dp(10), dp(4), dp(10), dp(4))
+                setPadding(dp(8), dp(4), dp(8), dp(4))
                 background = GradientDrawable().apply {
                     cornerRadius = dp(14).toFloat()
                     setColor(Color.parseColor(bgHex))
@@ -110,10 +116,11 @@ object ControllerEditorPanelView {
         val btnAdd = makeActionBtn("+ Tambah", "#3E91FF", onAddClicked)
         val btnConfig = makeActionBtn("Atur", "#2C2C2E", onConfigClicked)
         val btnDelete = makeActionBtn("Hapus", "#B91C1C", onDeleteClicked)
+        val btnScale = makeActionBtn("Skala", "#0F766E", onScaleClicked)
         val btnDone = makeActionBtn("Selesai", "#15803D", onDoneClicked)
 
-        val btnMargin = dp(4)
-        for (b in listOf(btnAdd, btnConfig, btnDelete, btnDone)) {
+        val btnMargin = dp(3)
+        for (b in listOf(btnAdd, btnConfig, btnDelete, btnScale, btnDone)) {
             val lp = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -124,7 +131,8 @@ object ControllerEditorPanelView {
             row.addView(b, lp)
         }
 
-        card.addView(row)
+        hScroll.addView(row)
+        card.addView(hScroll)
 
         val updateSelectionState: (Boolean) -> Unit = { hasSelection ->
             btnConfig.isEnabled = hasSelection
@@ -150,6 +158,14 @@ object ControllerEditorPanelView {
 
         var working = initialConfig
         var isBinding = true
+        val finalizePendingEdits = ArrayList<() -> Unit>()
+
+        fun hideKeyboard(v: View) {
+            try {
+                val imm = ctx.getSystemService(InputMethodManager::class.java)
+                imm?.hideSoftInputFromWindow(v.windowToken, 0)
+            } catch (_: Throwable) {}
+        }
 
         val card = MaterialCardView(ctx).apply {
             radius = dp(22).toFloat()
@@ -345,25 +361,121 @@ object ControllerEditorPanelView {
         root.addView(keyboardSection)
         refreshTypeHighlight()
 
-        // Slider Ukuran
-        val tvSize = TextView(ctx).apply {
-            text = "Ukuran: ${working.sizeDp} dp"
-            setTextColor(Color.WHITE)
-            textSize = 12f
+        // Ukuran Tombol: kolom angka custom (40-400 dp) + slider cepat (40-120 dp)
+        val sizeHeaderRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             setPadding(0, dp(10), 0, dp(2))
         }
-        root.addView(tvSize)
+        val tvSize = TextView(ctx).apply {
+            text = "Ukuran (${ControllerButtonConfig.MIN_SIZE_DP}–${ControllerButtonConfig.MAX_SIZE_DP} dp)"
+            setTextColor(Color.WHITE)
+            textSize = 12f
+        }
+        sizeHeaderRow.addView(
+            tvSize,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
 
-        val seekSize = SeekBar(ctx).apply {
-            max = ControllerButtonConfig.MAX_SIZE_DP - ControllerButtonConfig.MIN_SIZE_DP
+        var isSyncingSize = false
+        lateinit var seekSize: SeekBar
+        val etSizeNumber = EditText(ctx).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+            imeOptions = EditorInfo.IME_ACTION_DONE
+            setText(working.sizeDp.toString())
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.parseColor("#88FFFFFF"))
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setSelectAllOnFocus(true)
+            minWidth = dp(68)
+            minHeight = dp(38)
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(8).toFloat()
+                setColor(Color.parseColor("#2C2C2E"))
+                setStroke(dp(1), Color.parseColor("#44FFFFFF"))
+            }
+        }
+
+        fun applySizeDp(newSize: Int, updateFieldText: Boolean) {
+            val clamped = newSize.coerceIn(
+                ControllerButtonConfig.MIN_SIZE_DP,
+                ControllerButtonConfig.MAX_SIZE_DP
+            )
+            isSyncingSize = true
+            if (updateFieldText && etSizeNumber.text?.toString() != clamped.toString()) {
+                etSizeNumber.setText(clamped.toString())
+                etSizeNumber.setSelection(etSizeNumber.text.length)
+            }
+            seekSize.progress = (clamped - ControllerButtonConfig.MIN_SIZE_DP).coerceIn(0, seekSize.max)
+            isSyncingSize = false
+            if (!isBinding && working.sizeDp != clamped) {
+                working = working.copy(sizeDp = clamped)
+                onConfigChanged(working)
+            }
+        }
+
+        fun commitSizeFieldValue() {
+            val parsed = etSizeNumber.text?.toString()?.trim()?.toIntOrNull()
+            val clamped = (parsed ?: working.sizeDp).coerceIn(
+                ControllerButtonConfig.MIN_SIZE_DP,
+                ControllerButtonConfig.MAX_SIZE_DP
+            )
+            applySizeDp(clamped, updateFieldText = true)
+        }
+        finalizePendingEdits.add(::commitSizeFieldValue)
+
+        etSizeNumber.setOnEditorActionListener { v, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                commitSizeFieldValue()
+                v.clearFocus()
+                hideKeyboard(v)
+                true
+            } else {
+                false
+            }
+        }
+        etSizeNumber.setOnFocusChangeListener { _, hasFocus ->
+            if (!hasFocus) {
+                commitSizeFieldValue()
+            }
+        }
+        etSizeNumber.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                if (isSyncingSize || isBinding) return
+                val parsed = s?.toString()?.trim()?.toIntOrNull() ?: return
+                if (parsed in ControllerButtonConfig.MIN_SIZE_DP..ControllerButtonConfig.MAX_SIZE_DP) {
+                    applySizeDp(parsed, updateFieldText = false)
+                }
+            }
+        })
+
+        sizeHeaderRow.addView(
+            etSizeNumber,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = dp(4)
+            }
+        )
+        sizeHeaderRow.addView(
+            TextView(ctx).apply {
+                text = "dp"
+                setTextColor(Color.parseColor("#B0B0B5"))
+                textSize = 12f
+            }
+        )
+        root.addView(sizeHeaderRow)
+
+        seekSize = SeekBar(ctx).apply {
+            max = ControllerButtonConfig.SLIDER_MAX_SIZE_DP - ControllerButtonConfig.MIN_SIZE_DP
             progress = (working.sizeDp - ControllerButtonConfig.MIN_SIZE_DP).coerceIn(0, max)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, prog: Int, fromUser: Boolean) {
-                    if (!fromUser || isBinding) return
+                    if (!fromUser || isSyncingSize || isBinding) return
                     val newSize = ControllerButtonConfig.MIN_SIZE_DP + prog
-                    tvSize.text = "Ukuran: $newSize dp"
-                    working = working.copy(sizeDp = newSize)
-                    onConfigChanged(working)
+                    applySizeDp(newSize, updateFieldText = true)
                 }
 
                 override fun onStartTrackingTouch(sb: SeekBar?) {}
@@ -413,7 +525,10 @@ object ControllerEditorPanelView {
                 cornerRadius = dp(12).toFloat()
                 setColor(Color.parseColor("#B91C1C"))
             }
-            setOnClickListener { onDelete(working.id) }
+            setOnClickListener {
+                hideKeyboard(this)
+                onDelete(working.id)
+            }
         }
         val btnClose = Button(ctx).apply {
             text = "Tutup"
@@ -424,7 +539,11 @@ object ControllerEditorPanelView {
                 cornerRadius = dp(12).toFloat()
                 setColor(Color.parseColor("#3E91FF"))
             }
-            setOnClickListener { onClose() }
+            setOnClickListener {
+                finalizePendingEdits.forEach { it() }
+                hideKeyboard(this)
+                onClose()
+            }
         }
         footer.addView(
             btnDelete,
@@ -438,6 +557,222 @@ object ControllerEditorPanelView {
 
         scroll.addView(root)
         card.addView(scroll)
+        isBinding = false
+        return card
+    }
+
+    fun createGlobalScalePanel(
+        baseContext: Context,
+        initialScalePercent: Int,
+        onScaleChanged: (Int) -> Unit,
+        onClose: () -> Unit
+    ): View {
+        val ctx = ContextThemeWrapper(baseContext, R.style.Theme_PointerTest)
+        val density = ctx.resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * density).toInt()
+
+        val minScale = ControllerConfigStore.MIN_BUTTON_SCALE_PERCENT
+        val maxScale = ControllerConfigStore.MAX_BUTTON_SCALE_PERCENT
+        var workingScale = initialScalePercent.coerceIn(minScale, maxScale)
+        var isBinding = true
+        var isSyncing = false
+
+        fun hideKeyboard(v: View) {
+            try {
+                val imm = ctx.getSystemService(InputMethodManager::class.java)
+                imm?.hideSoftInputFromWindow(v.windowToken, 0)
+            } catch (_: Throwable) {}
+        }
+
+        val card = MaterialCardView(ctx).apply {
+            radius = dp(22).toFloat()
+            cardElevation = dp(8).toFloat()
+            setCardBackgroundColor(Color.parseColor("#F51C1C1E"))
+            strokeWidth = dp(1)
+            strokeColor = Color.parseColor("#55FFFFFF")
+        }
+
+        val root = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+
+        val tvHeader = TextView(ctx).apply {
+            text = "Skala Semua Tombol"
+            setTextColor(Color.WHITE)
+            textSize = 15f
+            paint.isFakeBoldText = true
+        }
+        root.addView(tvHeader)
+
+        val tvSubtitle = TextView(ctx).apply {
+            text = "Mengubah ukuran seluruh tombol controller (50%–300%)"
+            setTextColor(Color.parseColor("#B0B0B5"))
+            textSize = 12f
+            setPadding(0, dp(4), 0, dp(10))
+        }
+        root.addView(tvSubtitle)
+
+        val headerRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val tvLabel = TextView(ctx).apply {
+            text = "Skala"
+            setTextColor(Color.WHITE)
+            textSize = 13f
+        }
+        headerRow.addView(
+            tvLabel,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+
+        lateinit var seekScale: SeekBar
+        val etScale = EditText(ctx).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+            imeOptions = EditorInfo.IME_ACTION_DONE
+            setText(workingScale.toString())
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.parseColor("#88FFFFFF"))
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setSelectAllOnFocus(true)
+            minWidth = dp(68)
+            minHeight = dp(38)
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(8).toFloat()
+                setColor(Color.parseColor("#2C2C2E"))
+                setStroke(dp(1), Color.parseColor("#44FFFFFF"))
+            }
+        }
+
+        fun applyScale(newScale: Int, updateField: Boolean) {
+            val clamped = newScale.coerceIn(minScale, maxScale)
+            workingScale = clamped
+            isSyncing = true
+            if (updateField && etScale.text?.toString() != clamped.toString()) {
+                etScale.setText(clamped.toString())
+                etScale.setSelection(etScale.text.length)
+            }
+            seekScale.progress = clamped - minScale
+            isSyncing = false
+            if (!isBinding) {
+                onScaleChanged(clamped)
+            }
+        }
+
+        fun commitField() {
+            val parsed = etScale.text?.toString()?.trim()?.toIntOrNull()
+            val clamped = (parsed ?: workingScale).coerceIn(minScale, maxScale)
+            applyScale(clamped, updateField = true)
+        }
+
+        etScale.setOnEditorActionListener { v, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                commitField()
+                v.clearFocus()
+                hideKeyboard(v)
+                true
+            } else {
+                false
+            }
+        }
+        etScale.setOnFocusChangeListener { _, hasFocus ->
+            if (!hasFocus) {
+                commitField()
+            }
+        }
+        etScale.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                if (isSyncing || isBinding) return
+                val parsed = s?.toString()?.trim()?.toIntOrNull() ?: return
+                if (parsed in minScale..maxScale) {
+                    applyScale(parsed, updateField = false)
+                }
+            }
+        })
+
+        headerRow.addView(
+            etScale,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = dp(4)
+            }
+        )
+        headerRow.addView(
+            TextView(ctx).apply {
+                text = "%"
+                setTextColor(Color.parseColor("#B0B0B5"))
+                textSize = 12f
+            }
+        )
+        root.addView(headerRow)
+
+        seekScale = SeekBar(ctx).apply {
+            max = maxScale - minScale
+            progress = (workingScale - minScale).coerceIn(0, max)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, prog: Int, fromUser: Boolean) {
+                    if (!fromUser || isSyncing || isBinding) return
+                    applyScale(minScale + prog, updateField = true)
+                }
+
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+        root.addView(
+            seekScale,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(4)
+            }
+        )
+
+        val footer = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(12), 0, 0)
+        }
+        val btnReset = Button(ctx).apply {
+            text = "Reset 100%"
+            textSize = 12f
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(Color.parseColor("#2C2C2E"))
+            }
+            setOnClickListener {
+                applyScale(ControllerConfigStore.DEFAULT_BUTTON_SCALE_PERCENT, updateField = true)
+            }
+        }
+        val btnClose = Button(ctx).apply {
+            text = "Tutup"
+            textSize = 12f
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(Color.parseColor("#3E91FF"))
+            }
+            setOnClickListener {
+                commitField()
+                hideKeyboard(this)
+                onClose()
+            }
+        }
+        footer.addView(
+            btnReset,
+            LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(6) }
+        )
+        footer.addView(
+            btnClose,
+            LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginStart = dp(6) }
+        )
+        root.addView(footer)
+
+        card.addView(root)
         isBinding = false
         return card
     }

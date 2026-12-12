@@ -106,7 +106,8 @@ data class ControllerButtonConfig(
 ) {
     companion object {
         const val MIN_SIZE_DP = 40
-        const val MAX_SIZE_DP = 120
+        const val SLIDER_MAX_SIZE_DP = 120
+        const val MAX_SIZE_DP = 400
         const val DEFAULT_SIZE_DP = 64
 
         const val MIN_ALPHA_PERCENT = 15

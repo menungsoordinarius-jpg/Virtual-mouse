@@ -6,10 +6,12 @@ import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.InputDevice
 import android.view.MotionEvent
 import android.widget.FrameLayout
 import android.widget.TextView
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 @SuppressLint("ViewConstructor")
 class ControllerButtonView(
@@ -24,6 +26,9 @@ class ControllerButtonView(
         private set
 
     var isSelectedInEdit: Boolean = false
+        private set
+
+    var scalePercent: Int = ControllerConfigStore.DEFAULT_BUTTON_SCALE_PERCENT
         private set
 
     var onPlayPress: ((ControllerButtonConfig) -> Unit)? = null
@@ -64,11 +69,20 @@ class ControllerButtonView(
         applyVisualState()
     }
 
-    fun updateConfig(newConfig: ControllerButtonConfig, editMode: Boolean, selected: Boolean) {
+    fun updateConfig(
+        newConfig: ControllerButtonConfig,
+        editMode: Boolean,
+        selected: Boolean,
+        newScalePercent: Int = scalePercent
+    ) {
         val idChanged = config.id != newConfig.id
         config = newConfig
         isEditMode = editMode
         isSelectedInEdit = selected
+        scalePercent = newScalePercent.coerceIn(
+            ControllerConfigStore.MIN_BUTTON_SCALE_PERCENT,
+            ControllerConfigStore.MAX_BUTTON_SCALE_PERCENT
+        )
         if (idChanged || editMode) {
             isPlayPressed = false
         }
@@ -82,19 +96,25 @@ class ControllerButtonView(
         }
     }
 
+    private fun effectiveSizeDp(): Int {
+        return ((config.sizeDp * scalePercent) / 100f).roundToInt().coerceAtLeast(20)
+    }
+
     private fun applyVisualState() {
+        val displaySizeDp = effectiveSizeDp()
         labelView.text = config.label
         val textSp = when {
-            config.label.length >= 6 -> 10f
-            config.label.length >= 4 -> 11f
-            config.sizeDp >= 80 -> 15f
+            config.label.length >= 6 -> if (displaySizeDp >= 110) 13f else 10f
+            config.label.length >= 4 -> if (displaySizeDp >= 110) 14f else 11f
+            displaySizeDp >= 140 -> 18f
+            displaySizeDp >= 80 -> 15f
             else -> 13f
         }
         labelView.setTextSize(TypedValue.COMPLEX_UNIT_SP, textSp)
 
         val density = resources.displayMetrics.density
         bgDrawable.shape = GradientDrawable.RECTANGLE
-        bgDrawable.cornerRadius = (config.sizeDp * 0.28f) * density
+        bgDrawable.cornerRadius = (displaySizeDp * 0.28f) * density
 
         val userAlpha = (config.alphaPercent.coerceIn(15, 100) / 100f)
 
@@ -137,8 +157,42 @@ class ControllerButtonView(
         }
     }
 
+    private fun isMouseOrNonFingerEvent(event: MotionEvent): Boolean {
+        val src = event.source
+        if ((src and InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE ||
+            (src and InputDevice.SOURCE_MOUSE_RELATIVE) == InputDevice.SOURCE_MOUSE_RELATIVE
+        ) {
+            return true
+        }
+        for (i in 0 until event.pointerCount) {
+            val tool = event.getToolType(i)
+            if (tool == MotionEvent.TOOL_TYPE_MOUSE || tool != MotionEvent.TOOL_TYPE_FINGER) {
+                return true
+            }
+        }
+        return false
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (isMouseOrNonFingerEvent(event)) {
+            return false
+        }
+        return super.dispatchTouchEvent(event)
+    }
+
+    override fun onGenericMotionEvent(event: MotionEvent?): Boolean {
+        return false
+    }
+
+    override fun onHoverEvent(event: MotionEvent?): Boolean {
+        return false
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (isMouseOrNonFingerEvent(event)) {
+            return false
+        }
         if (isEditMode) {
             return handleEditTouch(event)
         }

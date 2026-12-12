@@ -165,6 +165,12 @@ class ControllerService : Service() {
         }
 
         serviceScope.launch {
+            ControllerConfigStore.buttonScalePercent.collect {
+                overlayManager.onButtonScaleChanged()
+            }
+        }
+
+        serviceScope.launch {
             ControllerConfigStore.joysticks.collect { list ->
                 overlayManager.onJoysticksChanged(list)
             }

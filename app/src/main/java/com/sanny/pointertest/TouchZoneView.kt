@@ -411,7 +411,9 @@ class TouchZoneView(
     }
 
     private fun isMouseEvent(event: MotionEvent): Boolean {
-        if (event.isFromSource(InputDevice.SOURCE_MOUSE)) return true
+        if (event.isFromSource(InputDevice.SOURCE_MOUSE) ||
+            event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE)
+        ) return true
         for (i in 0 until event.pointerCount) {
             if (event.getToolType(i) == MotionEvent.TOOL_TYPE_MOUSE) return true
         }

@@ -94,6 +94,7 @@ object ControllerConfigStore {
     private const val KEY_CAMERA_SENSITIVITY = "camera_sensitivity"
     private const val KEY_UHID_CLICK_MODE = "uhid_click_mode"
     private const val KEY_UHID_DOUBLE_TAP_WAIT_MS = "uhid_double_tap_wait_ms"
+    private const val KEY_BUTTON_SCALE_PERCENT = "button_scale_percent"
 
     const val MIN_CAMERA_SENSITIVITY = 0.2f
     const val MAX_CAMERA_SENSITIVITY = 3.0f
@@ -102,6 +103,10 @@ object ControllerConfigStore {
     const val MIN_UHID_DOUBLE_TAP_WAIT_MS = 120
     const val MAX_UHID_DOUBLE_TAP_WAIT_MS = 300
     const val DEFAULT_UHID_DOUBLE_TAP_WAIT_MS = 180
+
+    const val MIN_BUTTON_SCALE_PERCENT = 50
+    const val MAX_BUTTON_SCALE_PERCENT = 300
+    const val DEFAULT_BUTTON_SCALE_PERCENT = 100
 
     private val _buttons = MutableStateFlow<List<ControllerButtonConfig>>(emptyList())
     val buttons: StateFlow<List<ControllerButtonConfig>> = _buttons.asStateFlow()
@@ -117,6 +122,9 @@ object ControllerConfigStore {
 
     private val _uhidDoubleTapWaitMs = MutableStateFlow(DEFAULT_UHID_DOUBLE_TAP_WAIT_MS)
     val uhidDoubleTapWaitMs: StateFlow<Int> = _uhidDoubleTapWaitMs.asStateFlow()
+
+    private val _buttonScalePercent = MutableStateFlow(DEFAULT_BUTTON_SCALE_PERCENT)
+    val buttonScalePercent: StateFlow<Int> = _buttonScalePercent.asStateFlow()
 
     @Volatile
     private var isInitialized = false
@@ -162,6 +170,9 @@ object ControllerConfigStore {
         val storedWaitMs = prefs.getInt(KEY_UHID_DOUBLE_TAP_WAIT_MS, DEFAULT_UHID_DOUBLE_TAP_WAIT_MS)
         _uhidDoubleTapWaitMs.value = normalizeDoubleTapWaitMs(storedWaitMs)
 
+        val storedButtonScale = prefs.getInt(KEY_BUTTON_SCALE_PERCENT, DEFAULT_BUTTON_SCALE_PERCENT)
+        _buttonScalePercent.value = normalizeButtonScalePercent(storedButtonScale)
+
         _buttons.value = loaded
         _joysticks.value = loadedJoysticks
         isInitialized = true
@@ -198,8 +209,19 @@ object ControllerConfigStore {
         prefs.edit().putInt(KEY_UHID_DOUBLE_TAP_WAIT_MS, normalized).apply()
     }
 
+    fun setButtonScalePercent(context: Context, scalePercent: Int) {
+        val normalized = normalizeButtonScalePercent(scalePercent)
+        _buttonScalePercent.value = normalized
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putInt(KEY_BUTTON_SCALE_PERCENT, normalized).apply()
+    }
+
     private fun normalizeDoubleTapWaitMs(waitMs: Int): Int {
         return waitMs.coerceIn(MIN_UHID_DOUBLE_TAP_WAIT_MS, MAX_UHID_DOUBLE_TAP_WAIT_MS)
+    }
+
+    private fun normalizeButtonScalePercent(scalePercent: Int): Int {
+        return scalePercent.coerceIn(MIN_BUTTON_SCALE_PERCENT, MAX_BUTTON_SCALE_PERCENT)
     }
 
     private fun normalizeSensitivity(value: Float): Float {

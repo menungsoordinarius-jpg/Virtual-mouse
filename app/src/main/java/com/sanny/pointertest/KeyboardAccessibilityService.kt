@@ -40,7 +40,7 @@ class KeyboardAccessibilityService : AccessibilityService() {
                     AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
             info.feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
             info.flags = info.flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
-            info.notificationTimeout = 100
+            info.notificationTimeout = 50
             serviceInfo = info
 
             KeyboardDetector.setConnected(true)
