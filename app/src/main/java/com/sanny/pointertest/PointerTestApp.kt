@@ -9,6 +9,11 @@ class PointerTestApp : Application() {
         super.onCreate()
         LogConsoleStore.init()
         Logger.log("App", "Versi aplikasi: v${BuildConfig.VERSION_NAME} (code=${BuildConfig.VERSION_CODE})")
+        PointerModeController.ensureLoaded(this)
+        NormalModeSettings.ensureLoaded(this)
+        AppMouseSettings.ensureLoaded(this)
+        GeneralAppSettings.ensureLoaded(this)
+        GeneralAppSettings.applyTheme()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             try {
                 HiddenApiBypass.addHiddenApiExemptions("")

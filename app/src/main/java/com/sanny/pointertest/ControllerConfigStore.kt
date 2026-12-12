@@ -20,6 +20,9 @@ object ControllerStateController {
     private val _isEditMode = MutableStateFlow(false)
     val isEditMode: StateFlow<Boolean> = _isEditMode.asStateFlow()
 
+    private val _isUhidHardwareReady = MutableStateFlow(false)
+    val isUhidHardwareReady: StateFlow<Boolean> = _isUhidHardwareReady.asStateFlow()
+
     private val _isUhidMouseActive = MutableStateFlow(false)
     val isUhidMouseActive: StateFlow<Boolean> = _isUhidMouseActive.asStateFlow()
 
@@ -38,6 +41,7 @@ object ControllerStateController {
     fun setControllerOn(on: Boolean) {
         _isControllerOn.value = on
         if (!on) {
+            _isUhidHardwareReady.value = false
             _isUhidMouseActive.value = false
             _isRawTouchMouseActive.value = false
             _hasRawTouchFingerDown.value = false
@@ -51,6 +55,7 @@ object ControllerStateController {
     fun setEditMode(editing: Boolean) {
         _isEditMode.value = editing
         if (editing) {
+            _isUhidHardwareReady.value = false
             _isUhidMouseActive.value = false
             _isRawTouchMouseActive.value = false
             _hasRawTouchFingerDown.value = false
@@ -60,9 +65,24 @@ object ControllerStateController {
     }
 
     fun setUhidMouseActive(active: Boolean) {
-        _isUhidMouseActive.value = active
+        _isUhidHardwareReady.value = active
+        _isUhidMouseActive.value = active &&
+            _isControllerOn.value &&
+            !_isEditMode.value &&
+            (PointerModeController.appMode.value == PointerAppMode.SYSTEM_MOUSE)
         if (!active) {
             _isRawTouchMouseActive.value = false
+            _hasRawTouchFingerDown.value = false
+        }
+    }
+
+    fun syncUhidMouseRoutingForAppMode(appMode: PointerAppMode) {
+        val active = _isUhidHardwareReady.value &&
+            _isControllerOn.value &&
+            !_isEditMode.value &&
+            (appMode == PointerAppMode.SYSTEM_MOUSE)
+        _isUhidMouseActive.value = active
+        if (!active) {
             _hasRawTouchFingerDown.value = false
         }
     }

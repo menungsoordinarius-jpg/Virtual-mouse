@@ -415,105 +415,997 @@
                 android:textSize="13sp"
                 android:textStyle="bold" />
 
-            <!-- Kartu Mode -->
+            <!-- 3 Card Pemilih Mode -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="12dp"
+                android:baselineAligned="false"
+                android:orientation="horizontal">
+
+                <!-- Card 1: Mode Biasa -->
+                <com.google.android.material.card.MaterialCardView
+                    android:id="@+id/cardModeNormal"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:tag="mode_normal_card"
+                    app:cardBackgroundColor="@color/oneui_primary_container"
+                    app:cardCornerRadius="20dp"
+                    app:cardElevation="0dp"
+                    app:strokeColor="@color/oneui_primary"
+                    app:strokeWidth="2dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:gravity="center_horizontal"
+                        android:orientation="vertical"
+                        android:paddingStart="8dp"
+                        android:paddingTop="12dp"
+                        android:paddingEnd="8dp"
+                        android:paddingBottom="10dp">
+
+                        <FrameLayout
+                            android:id="@+id/badgeModeNormalIcon"
+                            android:layout_width="40dp"
+                            android:layout_height="40dp"
+                            android:background="@drawable/bg_mode_icon_circle">
+
+                            <ImageView
+                                android:id="@+id/ivModeNormalIcon"
+                                android:layout_width="22dp"
+                                android:layout_height="22dp"
+                                android:layout_gravity="center"
+                                android:contentDescription="@string/mode_normal_title"
+                                android:src="@drawable/ic_mode_normal"
+                                app:tint="@color/oneui_primary" />
+                        </FrameLayout>
+
+                        <TextView
+                            android:id="@+id/tvModeNormalTitle"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:gravity="center"
+                            android:maxLines="2"
+                            android:text="@string/mode_normal_title"
+                            android:textColor="?attr/oneUiTextPrimary"
+                            android:textSize="13sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvModeNormalDesc"
+                            android:layout_width="match_parent"
+                            android:layout_height="0dp"
+                            android:layout_marginTop="4dp"
+                            android:layout_weight="1"
+                            android:gravity="center_horizontal|top"
+                            android:lineSpacingExtra="1dp"
+                            android:maxLines="4"
+                            android:text="@string/mode_normal_desc"
+                            android:textColor="?attr/oneUiTextSecondary"
+                            android:textSize="11sp" />
+
+                        <TextView
+                            android:id="@+id/tvModeNormalActiveBadge"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:background="@drawable/bg_status_badge_green"
+                            android:paddingStart="8dp"
+                            android:paddingTop="2dp"
+                            android:paddingEnd="8dp"
+                            android:paddingBottom="2dp"
+                            android:text="@string/mode_active_badge"
+                            android:textColor="@color/oneui_chip_green_text"
+                            android:textSize="10sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </com.google.android.material.card.MaterialCardView>
+
+                <Space
+                    android:layout_width="8dp"
+                    android:layout_height="1dp" />
+
+                <!-- Card 2: Mouse Bawaan Aplikasi -->
+                <com.google.android.material.card.MaterialCardView
+                    android:id="@+id/cardModeAppMouse"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:tag="mode_app_mouse_card"
+                    app:cardBackgroundColor="?attr/oneUiCardColor"
+                    app:cardCornerRadius="20dp"
+                    app:cardElevation="0dp"
+                    app:strokeColor="?attr/oneUiDividerColor"
+                    app:strokeWidth="1dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:gravity="center_horizontal"
+                        android:orientation="vertical"
+                        android:paddingStart="8dp"
+                        android:paddingTop="12dp"
+                        android:paddingEnd="8dp"
+                        android:paddingBottom="10dp">
+
+                        <FrameLayout
+                            android:id="@+id/badgeModeAppMouseIcon"
+                            android:layout_width="40dp"
+                            android:layout_height="40dp"
+                            android:background="@drawable/bg_mode_icon_circle">
+
+                            <ImageView
+                                android:id="@+id/ivModeAppMouseIcon"
+                                android:layout_width="22dp"
+                                android:layout_height="22dp"
+                                android:layout_gravity="center"
+                                android:contentDescription="@string/mode_app_mouse_title"
+                                android:src="@drawable/ic_mode_app_mouse"
+                                app:tint="?attr/oneUiTextSecondary" />
+                        </FrameLayout>
+
+                        <TextView
+                            android:id="@+id/tvModeAppMouseTitle"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:gravity="center"
+                            android:maxLines="2"
+                            android:text="@string/mode_app_mouse_title"
+                            android:textColor="?attr/oneUiTextPrimary"
+                            android:textSize="13sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvModeAppMouseDesc"
+                            android:layout_width="match_parent"
+                            android:layout_height="0dp"
+                            android:layout_marginTop="4dp"
+                            android:layout_weight="1"
+                            android:gravity="center_horizontal|top"
+                            android:lineSpacingExtra="1dp"
+                            android:maxLines="4"
+                            android:text="@string/mode_app_mouse_desc"
+                            android:textColor="?attr/oneUiTextSecondary"
+                            android:textSize="11sp" />
+
+                        <TextView
+                            android:id="@+id/tvModeAppMouseActiveBadge"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:background="@drawable/bg_status_badge_green"
+                            android:paddingStart="8dp"
+                            android:paddingTop="2dp"
+                            android:paddingEnd="8dp"
+                            android:paddingBottom="2dp"
+                            android:text="@string/mode_active_badge"
+                            android:textColor="@color/oneui_chip_green_text"
+                            android:textSize="10sp"
+                            android:textStyle="bold"
+                            android:visibility="invisible" />
+                    </LinearLayout>
+                </com.google.android.material.card.MaterialCardView>
+
+                <Space
+                    android:layout_width="8dp"
+                    android:layout_height="1dp" />
+
+                <!-- Card 3: Mouse Bawaan Sistem Android -->
+                <com.google.android.material.card.MaterialCardView
+                    android:id="@+id/cardModeSystemMouse"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:tag="mode_system_mouse_card"
+                    app:cardBackgroundColor="?attr/oneUiCardColor"
+                    app:cardCornerRadius="20dp"
+                    app:cardElevation="0dp"
+                    app:strokeColor="?attr/oneUiDividerColor"
+                    app:strokeWidth="1dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:gravity="center_horizontal"
+                        android:orientation="vertical"
+                        android:paddingStart="8dp"
+                        android:paddingTop="12dp"
+                        android:paddingEnd="8dp"
+                        android:paddingBottom="10dp">
+
+                        <FrameLayout
+                            android:id="@+id/badgeModeSystemMouseIcon"
+                            android:layout_width="40dp"
+                            android:layout_height="40dp"
+                            android:background="@drawable/bg_mode_icon_circle">
+
+                            <ImageView
+                                android:id="@+id/ivModeSystemMouseIcon"
+                                android:layout_width="22dp"
+                                android:layout_height="22dp"
+                                android:layout_gravity="center"
+                                android:contentDescription="@string/mode_system_mouse_title"
+                                android:src="@drawable/ic_mode_system_mouse"
+                                app:tint="?attr/oneUiTextSecondary" />
+                        </FrameLayout>
+
+                        <TextView
+                            android:id="@+id/tvModeSystemMouseTitle"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:gravity="center"
+                            android:maxLines="2"
+                            android:text="@string/mode_system_mouse_title"
+                            android:textColor="?attr/oneUiTextPrimary"
+                            android:textSize="13sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvModeSystemMouseDesc"
+                            android:layout_width="match_parent"
+                            android:layout_height="0dp"
+                            android:layout_marginTop="4dp"
+                            android:layout_weight="1"
+                            android:gravity="center_horizontal|top"
+                            android:lineSpacingExtra="1dp"
+                            android:maxLines="4"
+                            android:text="@string/mode_system_mouse_desc"
+                            android:textColor="?attr/oneUiTextSecondary"
+                            android:textSize="11sp" />
+
+                        <TextView
+                            android:id="@+id/tvSystemMouseCardWarning"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:background="@drawable/bg_status_badge_warn"
+                            android:gravity="center"
+                            android:paddingStart="6dp"
+                            android:paddingTop="2dp"
+                            android:paddingEnd="6dp"
+                            android:paddingBottom="2dp"
+                            android:tag="system_mouse_card_warning"
+                            android:text="@string/mode_system_mouse_uhid_card_warn"
+                            android:textColor="@color/oneui_chip_warn_text"
+                            android:textSize="10sp"
+                            android:textStyle="bold"
+                            android:visibility="gone" />
+
+                        <TextView
+                            android:id="@+id/tvModeSystemMouseActiveBadge"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:background="@drawable/bg_status_badge_green"
+                            android:paddingStart="8dp"
+                            android:paddingTop="2dp"
+                            android:paddingEnd="8dp"
+                            android:paddingBottom="2dp"
+                            android:text="@string/mode_active_badge"
+                            android:textColor="@color/oneui_chip_green_text"
+                            android:textSize="10sp"
+                            android:textStyle="bold"
+                            android:visibility="invisible" />
+                    </LinearLayout>
+                </com.google.android.material.card.MaterialCardView>
+            </LinearLayout>
+
+            <!-- Kartu Pengaturan Khusus Mode Terpilih -->
             <com.google.android.material.card.MaterialCardView
+                android:id="@+id/cardSelectedModeSettings"
                 style="@style/Widget.PointerTest.OneUiCard"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="12dp">
 
-                <LinearLayout
+                <FrameLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:orientation="vertical"
                     android:padding="16dp">
 
+                    <!-- Panel 1: Pengaturan Mode Biasa -->
                     <LinearLayout
+                        android:id="@+id/layoutSettingsNormal"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:orientation="horizontal">
+                        android:orientation="vertical"
+                        android:visibility="visible">
 
-                        <com.google.android.material.card.MaterialCardView
-                            android:id="@+id/cardModeMouse"
-                            android:layout_width="0dp"
+                        <TextView
+                            android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:clickable="true"
-                            android:focusable="true"
-                            android:minHeight="68dp"
-                            android:tag="mode_mouse_button"
-                            app:cardBackgroundColor="?attr/oneUiModeUnselectedColor"
-                            app:cardCornerRadius="20dp"
-                            app:cardElevation="0dp"
-                            app:strokeWidth="0dp">
+                            android:layout_marginBottom="8dp"
+                            android:text="@string/settings_normal_header"
+                            android:textColor="?attr/oneUiTextSecondary"
+                            android:textSize="13sp"
+                            android:textStyle="bold" />
 
-                            <LinearLayout
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:layout_gravity="center"
-                                android:gravity="center"
-                                android:minHeight="68dp"
-                                android:orientation="vertical"
-                                android:padding="12dp">
-
-                                <TextView
-                                    android:id="@+id/tvModeMouse"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:text="@string/mode_mouse"
-                                    android:textColor="?attr/oneUiTextPrimary"
-                                    android:textSize="16sp"
-                                    android:textStyle="bold" />
-                            </LinearLayout>
-                        </com.google.android.material.card.MaterialCardView>
-
-                        <Space
-                            android:layout_width="10dp"
-                            android:layout_height="1dp" />
-
-                        <com.google.android.material.card.MaterialCardView
-                            android:id="@+id/cardModeNormal"
-                            android:layout_width="0dp"
+                        <com.google.android.material.materialswitch.MaterialSwitch
+                            android:id="@+id/switchNormalShowCursor"
+                            android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:clickable="true"
-                            android:focusable="true"
-                            android:minHeight="68dp"
-                            android:tag="mode_normal_button"
-                            app:cardBackgroundColor="@color/oneui_primary"
-                            app:cardCornerRadius="20dp"
-                            app:cardElevation="0dp"
-                            app:strokeWidth="0dp">
+                            android:minHeight="48dp"
+                            android:tag="normal_show_cursor_switch"
+                            android:text="@string/option_normal_show_cursor"
+                            android:textColor="?attr/oneUiTextPrimary"
+                            android:textSize="14sp" />
 
-                            <LinearLayout
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:layout_gravity="center"
-                                android:gravity="center"
-                                android:minHeight="68dp"
-                                android:orientation="vertical"
-                                android:padding="12dp">
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:paddingBottom="10dp"
+                            android:text="@string/option_normal_show_cursor_helper"
+                            android:textColor="?attr/oneUiTextSecondary"
+                            android:textSize="12sp" />
 
-                                <TextView
-                                    android:id="@+id/tvModeNormal"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:text="@string/mode_normal"
-                                    android:textColor="@color/oneui_on_primary"
-                                    android:textSize="16sp"
-                                    android:textStyle="bold" />
-                            </LinearLayout>
-                        </com.google.android.material.card.MaterialCardView>
+                        <View
+                            android:layout_width="match_parent"
+                            android:layout_height="1dp"
+                            android:layout_marginStart="16dp"
+                            android:background="?attr/oneUiDividerColor" />
+
+                        <com.google.android.material.materialswitch.MaterialSwitch
+                            android:id="@+id/switchForceAccessibility"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:minHeight="48dp"
+                            android:paddingTop="4dp"
+                            android:tag="force_accessibility_switch"
+                            android:text="@string/option_force_accessibility"
+                            android:textColor="?attr/oneUiTextPrimary"
+                            android:textSize="14sp" />
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="@string/option_force_accessibility_helper"
+                            android:textColor="?attr/oneUiTextSecondary"
+                            android:textSize="12sp" />
                     </LinearLayout>
 
-                    <TextView
+                    <!-- Panel 2: Pengaturan Mouse Bawaan Aplikasi -->
+                    <LinearLayout
+                        android:id="@+id/layoutSettingsAppMouse"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
-                        android:text="@string/mode_mouse_helper"
-                        android:textColor="?attr/oneUiTextSecondary"
-                        android:textSize="12sp" />
-                </LinearLayout>
+                        android:orientation="vertical"
+                        android:visibility="gone">
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginBottom="8dp"
+                            android:text="@string/settings_app_mouse_header"
+                            android:textColor="?attr/oneUiTextSecondary"
+                            android:textSize="13sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvAppMouseShizukuWarning"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginBottom="10dp"
+                            android:background="@drawable/bg_status_badge_warn"
+                            android:padding="10dp"
+                            android:tag="app_mouse_shizuku_warning"
+                            android:text="@string/app_mouse_shizuku_warn"
+                            android:textColor="@color/oneui_chip_warn_text"
+                            android:textSize="12sp"
+                            android:visibility="gone" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginBottom="6dp"
+                            android:text="@string/app_mouse_cursor_shape"
+                            android:textColor="?attr/oneUiTextPrimary"
+                            android:textSize="14sp" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginBottom="10dp"
+                            android:orientation="horizontal">
+
+                            <com.google.android.material.card.MaterialCardView
+                                android:id="@+id/cardAppCursorArrow"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:minHeight="48dp"
+                                android:tag="app_cursor_shape_arrow"
+                                app:cardBackgroundColor="@color/oneui_primary"
+                                app:cardCornerRadius="16dp"
+                                app:cardElevation="0dp"
+                                app:strokeWidth="0dp">
+
+                                <LinearLayout
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:gravity="center"
+                                    android:minHeight="48dp"
+                                    android:padding="10dp">
+
+                                    <TextView
+                                        android:id="@+id/tvAppCursorArrow"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:text="@string/app_mouse_cursor_shape_arrow"
+                                        android:textColor="@color/oneui_on_primary"
+                                        android:textSize="14sp"
+                                        android:textStyle="bold" />
+                                </LinearLayout>
+                            </com.google.android.material.card.MaterialCardView>
+
+                            <Space
+                                android:layout_width="10dp"
+                                android:layout_height="1dp" />
+
+                            <com.google.android.material.card.MaterialCardView
+                                android:id="@+id/cardAppCursorCircle"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:minHeight="48dp"
+                                android:tag="app_cursor_shape_circle"
+                                app:cardBackgroundColor="?attr/oneUiModeUnselectedColor"
+                                app:cardCornerRadius="16dp"
+                                app:cardElevation="0dp"
+                                app:strokeWidth="0dp">
+
+                                <LinearLayout
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:gravity="center"
+                                    android:minHeight="48dp"
+                                    android:padding="10dp">
+
+                                    <TextView
+                                        android:id="@+id/tvAppCursorCircle"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:text="@string/app_mouse_cursor_shape_circle"
+                                        android:textColor="?attr/oneUiTextPrimary"
+                                        android:textSize="14sp"
+                                        android:textStyle="bold" />
+                                </LinearLayout>
+                            </com.google.android.material.card.MaterialCardView>
+                        </LinearLayout>
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginBottom="6dp"
+                            android:text="@string/app_mouse_cursor_color"
+                            android:textColor="?attr/oneUiTextPrimary"
+                            android:textSize="14sp" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginBottom="10dp"
+                            android:orientation="horizontal">
+
+                            <com.google.android.material.card.MaterialCardView
+                                android:id="@+id/cardAppColorWhite"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:minHeight="48dp"
+                                android:tag="app_cursor_color_white"
+                                app:cardBackgroundColor="@color/oneui_primary"
+                                app:cardCornerRadius="14dp"
+                                app:cardElevation="0dp"
+                                app:strokeWidth="0dp">
+
+                                <TextView
+                                    android:id="@+id/tvAppColorWhite"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:gravity="center"
+                                    android:minHeight="48dp"
+                                    android:padding="6dp"
+                                    android:text="@string/app_mouse_cursor_color_white"
+                                    android:textColor="@color/oneui_on_primary"
+                                    android:textSize="12sp"
+                                    android:textStyle="bold" />
+                            </com.google.android.material.card.MaterialCardView>
+
+                            <Space
+                                android:layout_width="6dp"
+                                android:layout_height="1dp" />
+
+                            <com.google.android.material.card.MaterialCardView
+                                android:id="@+id/cardAppColorBlue"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:minHeight="48dp"
+                                android:tag="app_cursor_color_blue"
+                                app:cardBackgroundColor="?attr/oneUiModeUnselectedColor"
+                                app:cardCornerRadius="14dp"
+                                app:cardElevation="0dp"
+                                app:strokeWidth="0dp">
+
+                                <TextView
+                                    android:id="@+id/tvAppColorBlue"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:gravity="center"
+                                    android:minHeight="48dp"
+                                    android:padding="6dp"
+                                    android:text="@string/app_mouse_cursor_color_blue"
+                                    android:textColor="?attr/oneUiTextPrimary"
+                                    android:textSize="12sp"
+                                    android:textStyle="bold" />
+                            </com.google.android.material.card.MaterialCardView>
+
+                            <Space
+                                android:layout_width="6dp"
+                                android:layout_height="1dp" />
+
+                            <com.google.android.material.card.MaterialCardView
+                                android:id="@+id/cardAppColorGreen"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:minHeight="48dp"
+                                android:tag="app_cursor_color_green"
+                                app:cardBackgroundColor="?attr/oneUiModeUnselectedColor"
+                                app:cardCornerRadius="14dp"
+                                app:cardElevation="0dp"
+                                app:strokeWidth="0dp">
+
+                                <TextView
+                                    android:id="@+id/tvAppColorGreen"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:gravity="center"
+                                    android:minHeight="48dp"
+                                    android:padding="6dp"
+                                    android:text="@string/app_mouse_cursor_color_green"
+                                    android:textColor="?attr/oneUiTextPrimary"
+                                    android:textSize="12sp"
+                                    android:textStyle="bold" />
+                            </com.google.android.material.card.MaterialCardView>
+
+                            <Space
+                                android:layout_width="6dp"
+                                android:layout_height="1dp" />
+
+                            <com.google.android.material.card.MaterialCardView
+                                android:id="@+id/cardAppColorYellow"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:minHeight="48dp"
+                                android:tag="app_cursor_color_yellow"
+                                app:cardBackgroundColor="?attr/oneUiModeUnselectedColor"
+                                app:cardCornerRadius="14dp"
+                                app:cardElevation="0dp"
+                                app:strokeWidth="0dp">
+
+                                <TextView
+                                    android:id="@+id/tvAppColorYellow"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:gravity="center"
+                                    android:minHeight="48dp"
+                                    android:padding="6dp"
+                                    android:text="@string/app_mouse_cursor_color_yellow"
+                                    android:textColor="?attr/oneUiTextPrimary"
+                                    android:textSize="12sp"
+                                    android:textStyle="bold" />
+                            </com.google.android.material.card.MaterialCardView>
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginEnd="8dp"
+                                android:layout_weight="1"
+                                android:text="@string/app_mouse_cursor_size"
+                                android:textColor="?attr/oneUiTextPrimary"
+                                android:textSize="14sp" />
+
+                            <TextView
+                                android:id="@+id/tvAppCursorSizeValue"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:tag="app_cursor_size_value"
+                                android:textColor="?attr/oneUiTextSecondary"
+                                android:textSize="14sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <SeekBar
+                            android:id="@+id/seekAppCursorSize"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:max="150"
+                            android:minHeight="48dp"
+                            android:tag="app_cursor_size_seekbar" />
+
+                        <View
+                            android:layout_width="match_parent"
+                            android:layout_height="1dp"
+                            android:layout_marginStart="16dp"
+                            android:layout_marginTop="4dp"
+                            android:layout_marginBottom="4dp"
+                            android:background="?attr/oneUiDividerColor" />
+
+                        <com.google.android.material.materialswitch.MaterialSwitch
+                            android:id="@+id/switchHoverRealtime"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:minHeight="48dp"
+                            android:tag="hover_realtime_switch"
+                            android:text="@string/option_hover_realtime"
+                            android:textColor="?attr/oneUiTextPrimary"
+                            android:textSize="14sp" />
+
+                        <TextView
+                            android:id="@+id/tvHoverRealtimeHelper"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:paddingBottom="10dp"
+                            android:text="@string/option_hover_realtime_helper"
+                            android:textColor="?attr/oneUiTextSecondary"
+                            android:textSize="12sp" />
+
+                        <View
+                            android:layout_width="match_parent"
+                            android:layout_height="1dp"
+                            android:layout_marginStart="16dp"
+                            android:background="?attr/oneUiDividerColor" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="vertical"
+                            android:paddingTop="12dp">
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginBottom="8dp"
+                                android:text="@string/option_click_mode"
+                                android:textColor="?attr/oneUiTextPrimary"
+                                android:textSize="14sp" />
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:orientation="horizontal">
+
+                                <com.google.android.material.card.MaterialCardView
+                                    android:id="@+id/cardClickModeBalanced"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:clickable="true"
+                                    android:focusable="true"
+                                    android:minHeight="48dp"
+                                    android:tag="click_mode_balanced_button"
+                                    app:cardBackgroundColor="@color/oneui_primary"
+                                    app:cardCornerRadius="16dp"
+                                    app:cardElevation="0dp"
+                                    app:strokeWidth="0dp">
+
+                                    <LinearLayout
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:layout_gravity="center"
+                                        android:gravity="center"
+                                        android:minHeight="48dp"
+                                        android:orientation="vertical"
+                                        android:padding="10dp">
+
+                                        <TextView
+                                            android:id="@+id/tvClickModeBalanced"
+                                            android:layout_width="wrap_content"
+                                            android:layout_height="wrap_content"
+                                            android:text="@string/option_click_mode_balanced"
+                                            android:textColor="@color/oneui_on_primary"
+                                            android:textSize="14sp"
+                                            android:textStyle="bold" />
+                                    </LinearLayout>
+                                </com.google.android.material.card.MaterialCardView>
+
+                                <Space
+                                    android:layout_width="10dp"
+                                    android:layout_height="1dp" />
+
+                                <com.google.android.material.card.MaterialCardView
+                                    android:id="@+id/cardClickModeFast"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:clickable="true"
+                                    android:focusable="true"
+                                    android:minHeight="48dp"
+                                    android:tag="click_mode_fast_button"
+                                    app:cardBackgroundColor="?attr/oneUiModeUnselectedColor"
+                                    app:cardCornerRadius="16dp"
+                                    app:cardElevation="0dp"
+                                    app:strokeWidth="0dp">
+
+                                    <LinearLayout
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:layout_gravity="center"
+                                        android:gravity="center"
+                                        android:minHeight="48dp"
+                                        android:orientation="vertical"
+                                        android:padding="10dp">
+
+                                        <TextView
+                                            android:id="@+id/tvClickModeFast"
+                                            android:layout_width="wrap_content"
+                                            android:layout_height="wrap_content"
+                                            android:text="@string/option_click_mode_fast"
+                                            android:textColor="?attr/oneUiTextPrimary"
+                                            android:textSize="14sp"
+                                            android:textStyle="bold" />
+                                    </LinearLayout>
+                                </com.google.android.material.card.MaterialCardView>
+                            </LinearLayout>
+
+                            <TextView
+                                android:id="@+id/tvClickModeHelper"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="8dp"
+                                android:text="@string/option_click_mode_helper"
+                                android:textColor="?attr/oneUiTextSecondary"
+                                android:textSize="12sp" />
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <!-- Panel 3: Pengaturan Mouse Bawaan Sistem Android -->
+                    <LinearLayout
+                        android:id="@+id/layoutSettingsSystemMouse"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:visibility="gone">
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginBottom="8dp"
+                            android:text="@string/settings_system_mouse_header"
+                            android:textColor="?attr/oneUiTextSecondary"
+                            android:textSize="13sp"
+                            android:textStyle="bold" />
+
+                        <LinearLayout
+                            android:id="@+id/layoutSystemMouseUhidWarning"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginBottom="12dp"
+                            android:background="@drawable/bg_status_badge_warn"
+                            android:orientation="vertical"
+                            android:padding="12dp"
+                            android:visibility="gone">
+
+                            <TextView
+                                android:id="@+id/tvSystemMouseUhidWarning"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:tag="system_mouse_uhid_warning"
+                                android:text="@string/system_mouse_uhid_warn_controller_off"
+                                android:textColor="@color/oneui_chip_warn_text"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginBottom="8dp"
+                            android:text="@string/controller_click_mode"
+                            android:textColor="?attr/oneUiTextPrimary"
+                            android:textSize="14sp" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal">
+
+                            <com.google.android.material.card.MaterialCardView
+                                android:id="@+id/cardUhidClickDoubleTap"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:minHeight="48dp"
+                                android:tag="uhid_click_mode_double_tap_button"
+                                app:cardBackgroundColor="@color/oneui_primary"
+                                app:cardCornerRadius="16dp"
+                                app:cardElevation="0dp"
+                                app:strokeWidth="0dp">
+
+                                <LinearLayout
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_gravity="center"
+                                    android:gravity="center"
+                                    android:minHeight="48dp"
+                                    android:orientation="vertical"
+                                    android:padding="10dp">
+
+                                    <TextView
+                                        android:id="@+id/tvUhidClickDoubleTap"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:text="@string/controller_click_mode_double_tap"
+                                        android:textColor="@color/oneui_on_primary"
+                                        android:textSize="14sp"
+                                        android:textStyle="bold" />
+                                </LinearLayout>
+                            </com.google.android.material.card.MaterialCardView>
+
+                            <Space
+                                android:layout_width="10dp"
+                                android:layout_height="1dp" />
+
+                            <com.google.android.material.card.MaterialCardView
+                                android:id="@+id/cardUhidClickInstant"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:minHeight="48dp"
+                                android:tag="uhid_click_mode_instant_button"
+                                app:cardBackgroundColor="?attr/oneUiModeUnselectedColor"
+                                app:cardCornerRadius="16dp"
+                                app:cardElevation="0dp"
+                                app:strokeWidth="0dp">
+
+                                <LinearLayout
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_gravity="center"
+                                    android:gravity="center"
+                                    android:minHeight="48dp"
+                                    android:orientation="vertical"
+                                    android:padding="10dp">
+
+                                    <TextView
+                                        android:id="@+id/tvUhidClickInstant"
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:text="@string/controller_click_mode_instant"
+                                        android:textColor="?attr/oneUiTextPrimary"
+                                        android:textSize="14sp"
+                                        android:textStyle="bold" />
+                                </LinearLayout>
+                            </com.google.android.material.card.MaterialCardView>
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:id="@+id/layoutUhidDoubleTapWait"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="10dp"
+                            android:orientation="vertical">
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal">
+
+                                <TextView
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginEnd="8dp"
+                                    android:layout_weight="1"
+                                    android:text="@string/controller_double_tap_wait"
+                                    android:textColor="?attr/oneUiTextPrimary"
+                                    android:textSize="14sp" />
+
+                                <TextView
+                                    android:id="@+id/tvUhidDoubleTapWaitValue"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:tag="uhid_double_tap_wait_value"
+                                    android:textColor="?attr/oneUiTextSecondary"
+                                    android:textSize="14sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+
+                            <SeekBar
+                                android:id="@+id/seekUhidDoubleTapWait"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:max="18"
+                                android:minHeight="48dp"
+                                android:tag="uhid_double_tap_wait_seekbar" />
+                        </LinearLayout>
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:text="@string/controller_click_mode_helper"
+                            android:textColor="?attr/oneUiTextSecondary"
+                            android:textSize="12sp" />
+
+                        <View
+                            android:layout_width="match_parent"
+                            android:layout_height="1dp"
+                            android:layout_marginStart="16dp"
+                            android:layout_marginTop="12dp"
+                            android:layout_marginBottom="10dp"
+                            android:background="?attr/oneUiDividerColor" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginEnd="8dp"
+                                android:layout_weight="1"
+                                android:text="@string/controller_camera_sensitivity"
+                                android:textColor="?attr/oneUiTextPrimary"
+                                android:textSize="14sp" />
+
+                            <TextView
+                                android:id="@+id/tvCameraSensitivityValue"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:tag="camera_sensitivity_value"
+                                android:textColor="?attr/oneUiTextSecondary"
+                                android:textSize="14sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <SeekBar
+                            android:id="@+id/seekCameraSensitivity"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:max="28"
+                            android:minHeight="48dp"
+                            android:tag="camera_sensitivity_seekbar" />
+                    </LinearLayout>
+                </FrameLayout>
             </com.google.android.material.card.MaterialCardView>
 
             <!-- Tombol Utama Pil: Mulai / Hentikan Pointer -->
@@ -538,7 +1430,7 @@
                 android:textSize="13sp"
                 android:textStyle="bold" />
 
-            <!-- Kartu Controller (Tahap 1) -->
+            <!-- Kartu Controller -->
             <com.google.android.material.card.MaterialCardView
                 style="@style/Widget.PointerTest.OneUiCard"
                 android:layout_width="match_parent"
@@ -629,47 +1521,6 @@
                             android:layout_height="wrap_content"
                             android:layout_marginEnd="8dp"
                             android:layout_weight="1"
-                            android:text="@string/controller_camera_sensitivity"
-                            android:textColor="?attr/oneUiTextPrimary"
-                            android:textSize="14sp" />
-
-                        <TextView
-                            android:id="@+id/tvCameraSensitivityValue"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:tag="camera_sensitivity_value"
-                            android:textColor="?attr/oneUiTextSecondary"
-                            android:textSize="14sp"
-                            android:textStyle="bold" />
-                    </LinearLayout>
-
-                    <SeekBar
-                        android:id="@+id/seekCameraSensitivity"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:max="28"
-                        android:minHeight="48dp"
-                        android:tag="camera_sensitivity_seekbar" />
-
-                    <View
-                        android:layout_width="match_parent"
-                        android:layout_height="1dp"
-                        android:layout_marginStart="16dp"
-                        android:layout_marginTop="10dp"
-                        android:layout_marginBottom="10dp"
-                        android:background="?attr/oneUiDividerColor" />
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:gravity="center_vertical"
-                        android:orientation="horizontal">
-
-                        <TextView
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_marginEnd="8dp"
-                            android:layout_weight="1"
                             android:text="@string/controller_button_scale"
                             android:textColor="?attr/oneUiTextPrimary"
                             android:textSize="14sp" />
@@ -692,149 +1543,6 @@
                         android:minHeight="48dp"
                         android:tag="button_scale_seekbar" />
 
-                    <View
-                        android:layout_width="match_parent"
-                        android:layout_height="1dp"
-                        android:layout_marginStart="16dp"
-                        android:layout_marginTop="10dp"
-                        android:layout_marginBottom="10dp"
-                        android:background="?attr/oneUiDividerColor" />
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginBottom="8dp"
-                        android:text="@string/controller_click_mode"
-                        android:textColor="?attr/oneUiTextPrimary"
-                        android:textSize="14sp" />
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:orientation="horizontal">
-
-                        <com.google.android.material.card.MaterialCardView
-                            android:id="@+id/cardUhidClickDoubleTap"
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:clickable="true"
-                            android:focusable="true"
-                            android:minHeight="48dp"
-                            android:tag="uhid_click_mode_double_tap_button"
-                            app:cardBackgroundColor="@color/oneui_primary"
-                            app:cardCornerRadius="16dp"
-                            app:cardElevation="0dp"
-                            app:strokeWidth="0dp">
-
-                            <LinearLayout
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:layout_gravity="center"
-                                android:gravity="center"
-                                android:minHeight="48dp"
-                                android:orientation="vertical"
-                                android:padding="10dp">
-
-                                <TextView
-                                    android:id="@+id/tvUhidClickDoubleTap"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:text="@string/controller_click_mode_double_tap"
-                                    android:textColor="@color/oneui_on_primary"
-                                    android:textSize="14sp"
-                                    android:textStyle="bold" />
-                            </LinearLayout>
-                        </com.google.android.material.card.MaterialCardView>
-
-                        <Space
-                            android:layout_width="10dp"
-                            android:layout_height="1dp" />
-
-                        <com.google.android.material.card.MaterialCardView
-                            android:id="@+id/cardUhidClickInstant"
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:clickable="true"
-                            android:focusable="true"
-                            android:minHeight="48dp"
-                            android:tag="uhid_click_mode_instant_button"
-                            app:cardBackgroundColor="?attr/oneUiModeUnselectedColor"
-                            app:cardCornerRadius="16dp"
-                            app:cardElevation="0dp"
-                            app:strokeWidth="0dp">
-
-                            <LinearLayout
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:layout_gravity="center"
-                                android:gravity="center"
-                                android:minHeight="48dp"
-                                android:orientation="vertical"
-                                android:padding="10dp">
-
-                                <TextView
-                                    android:id="@+id/tvUhidClickInstant"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:text="@string/controller_click_mode_instant"
-                                    android:textColor="?attr/oneUiTextPrimary"
-                                    android:textSize="14sp"
-                                    android:textStyle="bold" />
-                            </LinearLayout>
-                        </com.google.android.material.card.MaterialCardView>
-                    </LinearLayout>
-
-                    <LinearLayout
-                        android:id="@+id/layoutUhidDoubleTapWait"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
-                        android:orientation="vertical">
-
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:gravity="center_vertical"
-                            android:orientation="horizontal">
-
-                            <TextView
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_marginEnd="8dp"
-                                android:layout_weight="1"
-                                android:text="@string/controller_double_tap_wait"
-                                android:textColor="?attr/oneUiTextPrimary"
-                                android:textSize="14sp" />
-
-                            <TextView
-                                android:id="@+id/tvUhidDoubleTapWaitValue"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:tag="uhid_double_tap_wait_value"
-                                android:textColor="?attr/oneUiTextSecondary"
-                                android:textSize="14sp"
-                                android:textStyle="bold" />
-                        </LinearLayout>
-
-                        <SeekBar
-                            android:id="@+id/seekUhidDoubleTapWait"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:max="18"
-                            android:minHeight="48dp"
-                            android:tag="uhid_double_tap_wait_seekbar" />
-                    </LinearLayout>
-
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:text="@string/controller_click_mode_helper"
-                        android:textColor="?attr/oneUiTextSecondary"
-                        android:textSize="12sp" />
-
                     <TextView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -845,19 +1553,19 @@
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 
-            <!-- Label Kelompok: Opsi (sementara) -->
+            <!-- Label Kelompok: Pengaturan Umum -->
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:paddingStart="16dp"
                 android:paddingEnd="16dp"
                 android:paddingBottom="6dp"
-                android:text="@string/section_options"
+                android:text="@string/section_general_settings"
                 android:textColor="?attr/oneUiTextSecondary"
                 android:textSize="13sp"
                 android:textStyle="bold" />
 
-            <!-- Kartu Opsi (sementara) -->
+            <!-- Kartu Pengaturan Umum (tetap tampil di semua mode) -->
             <com.google.android.material.card.MaterialCardView
                 style="@style/Widget.PointerTest.OneUiCard"
                 android:layout_width="match_parent"
@@ -871,21 +1579,20 @@
                     android:padding="16dp">
 
                     <com.google.android.material.materialswitch.MaterialSwitch
-                        android:id="@+id/switchHoverRealtime"
+                        android:id="@+id/switchShakeToStop"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:minHeight="48dp"
-                        android:tag="hover_realtime_switch"
-                        android:text="@string/option_hover_realtime"
+                        android:tag="shake_to_stop_switch"
+                        android:text="@string/option_shake_to_stop"
                         android:textColor="?attr/oneUiTextPrimary"
                         android:textSize="14sp" />
 
                     <TextView
-                        android:id="@+id/tvHoverRealtimeHelper"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:paddingBottom="10dp"
-                        android:text="@string/option_hover_realtime_helper"
+                        android:text="@string/option_shake_to_stop_helper"
                         android:textColor="?attr/oneUiTextSecondary"
                         android:textSize="12sp" />
 
@@ -895,7 +1602,6 @@
                         android:layout_marginStart="16dp"
                         android:background="?attr/oneUiDividerColor" />
 
-                    <!-- Baris: Gestur klik (eksperimental) -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -907,7 +1613,7 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginBottom="8dp"
-                            android:text="@string/option_click_mode"
+                            android:text="@string/option_theme_mode"
                             android:textColor="?attr/oneUiTextPrimary"
                             android:textSize="14sp" />
 
@@ -917,105 +1623,95 @@
                             android:orientation="horizontal">
 
                             <com.google.android.material.card.MaterialCardView
-                                android:id="@+id/cardClickModeBalanced"
+                                android:id="@+id/cardThemeSystem"
                                 android:layout_width="0dp"
                                 android:layout_height="wrap_content"
                                 android:layout_weight="1"
                                 android:clickable="true"
                                 android:focusable="true"
                                 android:minHeight="48dp"
-                                android:tag="click_mode_balanced_button"
+                                android:tag="theme_system_button"
                                 app:cardBackgroundColor="@color/oneui_primary"
                                 app:cardCornerRadius="16dp"
                                 app:cardElevation="0dp"
                                 app:strokeWidth="0dp">
 
-                                <LinearLayout
+                                <TextView
+                                    android:id="@+id/tvThemeSystem"
                                     android:layout_width="match_parent"
                                     android:layout_height="wrap_content"
-                                    android:layout_gravity="center"
                                     android:gravity="center"
                                     android:minHeight="48dp"
-                                    android:orientation="vertical"
-                                    android:padding="10dp">
-
-                                    <TextView
-                                        android:id="@+id/tvClickModeBalanced"
-                                        android:layout_width="wrap_content"
-                                        android:layout_height="wrap_content"
-                                        android:text="@string/option_click_mode_balanced"
-                                        android:textColor="@color/oneui_on_primary"
-                                        android:textSize="14sp"
-                                        android:textStyle="bold" />
-                                </LinearLayout>
+                                    android:padding="8dp"
+                                    android:text="@string/theme_system"
+                                    android:textColor="@color/oneui_on_primary"
+                                    android:textSize="13sp"
+                                    android:textStyle="bold" />
                             </com.google.android.material.card.MaterialCardView>
 
                             <Space
-                                android:layout_width="10dp"
+                                android:layout_width="8dp"
                                 android:layout_height="1dp" />
 
                             <com.google.android.material.card.MaterialCardView
-                                android:id="@+id/cardClickModeFast"
+                                android:id="@+id/cardThemeLight"
                                 android:layout_width="0dp"
                                 android:layout_height="wrap_content"
                                 android:layout_weight="1"
                                 android:clickable="true"
                                 android:focusable="true"
                                 android:minHeight="48dp"
-                                android:tag="click_mode_fast_button"
+                                android:tag="theme_light_button"
                                 app:cardBackgroundColor="?attr/oneUiModeUnselectedColor"
                                 app:cardCornerRadius="16dp"
                                 app:cardElevation="0dp"
                                 app:strokeWidth="0dp">
 
-                                <LinearLayout
+                                <TextView
+                                    android:id="@+id/tvThemeLight"
                                     android:layout_width="match_parent"
                                     android:layout_height="wrap_content"
-                                    android:layout_gravity="center"
                                     android:gravity="center"
                                     android:minHeight="48dp"
-                                    android:orientation="vertical"
-                                    android:padding="10dp">
+                                    android:padding="8dp"
+                                    android:text="@string/theme_light"
+                                    android:textColor="?attr/oneUiTextPrimary"
+                                    android:textSize="13sp"
+                                    android:textStyle="bold" />
+                            </com.google.android.material.card.MaterialCardView>
 
-                                    <TextView
-                                        android:id="@+id/tvClickModeFast"
-                                        android:layout_width="wrap_content"
-                                        android:layout_height="wrap_content"
-                                        android:text="@string/option_click_mode_fast"
-                                        android:textColor="?attr/oneUiTextPrimary"
-                                        android:textSize="14sp"
-                                        android:textStyle="bold" />
-                                </LinearLayout>
+                            <Space
+                                android:layout_width="8dp"
+                                android:layout_height="1dp" />
+
+                            <com.google.android.material.card.MaterialCardView
+                                android:id="@+id/cardThemeDark"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:minHeight="48dp"
+                                android:tag="theme_dark_button"
+                                app:cardBackgroundColor="?attr/oneUiModeUnselectedColor"
+                                app:cardCornerRadius="16dp"
+                                app:cardElevation="0dp"
+                                app:strokeWidth="0dp">
+
+                                <TextView
+                                    android:id="@+id/tvThemeDark"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:gravity="center"
+                                    android:minHeight="48dp"
+                                    android:padding="8dp"
+                                    android:text="@string/theme_dark"
+                                    android:textColor="?attr/oneUiTextPrimary"
+                                    android:textSize="13sp"
+                                    android:textStyle="bold" />
                             </com.google.android.material.card.MaterialCardView>
                         </LinearLayout>
-
-                        <TextView
-                            android:id="@+id/tvClickModeHelper"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:text="@string/option_click_mode_helper"
-                            android:textColor="?attr/oneUiTextSecondary"
-                            android:textSize="12sp" />
                     </LinearLayout>
-
-                    <View
-                        android:layout_width="match_parent"
-                        android:layout_height="1dp"
-                        android:layout_marginStart="16dp"
-                        android:background="?attr/oneUiDividerColor" />
-
-                    <com.google.android.material.materialswitch.MaterialSwitch
-                        android:id="@+id/switchForceAccessibility"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:minHeight="48dp"
-                        android:paddingTop="4dp"
-                        android:paddingBottom="4dp"
-                        android:tag="force_accessibility_switch"
-                        android:text="@string/option_force_accessibility"
-                        android:textColor="?attr/oneUiTextPrimary"
-                        android:textSize="14sp" />
 
                     <View
                         android:layout_width="match_parent"

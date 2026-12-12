@@ -16,7 +16,7 @@ import androidx.core.content.ContextCompat
 
 /**
  * Kelas dasar untuk Tile Quick Settings Pointer (Mouse & Biasa).
- * Selalu membaca status langsung dari PointerServiceController dan PointerModeController.
+ * Memakai mode yang dipilih pengguna dan tidak pernah mengubah mode secara otomatis.
  */
 abstract class BasePointerTileService : TileService() {
 
@@ -41,35 +41,47 @@ abstract class BasePointerTileService : TileService() {
         }
     }
 
+    private fun resolveTargetAppMode(): PointerAppMode {
+        PointerModeController.ensureLoaded(this)
+        return when (tileMode) {
+            PointerMode.NORMAL -> PointerAppMode.NORMAL
+            PointerMode.MOUSE -> {
+                val current = PointerModeController.appMode.value
+                if (current == PointerAppMode.APP_MOUSE || current == PointerAppMode.SYSTEM_MOUSE) {
+                    current
+                } else {
+                    PointerModeController.lastMouseAppMode.value
+                }
+            }
+        }
+    }
+
     override fun onStartListening() {
         super.onStartListening()
+        PointerModeController.ensureLoaded(this)
         syncTileState(logUpdate = true)
     }
 
     override fun onClick() {
         super.onClick()
+        PointerModeController.ensureLoaded(this)
         val isRunning = PointerServiceController.isServiceRunning.value
-        val currentMode = PointerModeController.mode.value
+        val currentAppMode = PointerModeController.appMode.value
+        val currentEngineMode = currentAppMode.toEngineMode()
+        val targetAppMode = resolveTargetAppMode()
 
         if (!isRunning) {
-            val missingReason = checkStartPrerequisites(tileMode)
+            val missingReason = checkStartPrerequisites()
             if (missingReason != null) {
-                logClick(isRunning = false, currentMode = currentMode, action = "dibatalkan")
+                logClick(isRunning = false, currentMode = currentAppMode, action = "dibatalkan")
                 Logger.log("Tile", "alasan=$missingReason")
                 launchMainActivityAndCollapse(startPointerOnLaunch = false)
                 syncTileState(logUpdate = false)
                 return
             }
 
-            if (!PointerModeController.setMode(this, tileMode)) {
-                logClick(isRunning = false, currentMode = currentMode, action = "dibatalkan")
-                Logger.log("Tile", "alasan=Shizuku tidak berjalan atau izin belum diberikan")
-                launchMainActivityAndCollapse(startPointerOnLaunch = false)
-                syncTileState(logUpdate = false)
-                return
-            }
-
-            logClick(isRunning = false, currentMode = currentMode, action = "mulai")
+            PointerModeController.setAppMode(this, targetAppMode)
+            logClick(isRunning = false, currentMode = targetAppMode, action = "mulai")
             try {
                 val intent = Intent(this, PointerService::class.java)
                 ContextCompat.startForegroundService(this, intent)
@@ -80,8 +92,8 @@ abstract class BasePointerTileService : TileService() {
             return
         }
 
-        if (currentMode == tileMode) {
-            logClick(isRunning = true, currentMode = currentMode, action = "berhenti")
+        if (currentEngineMode == tileMode) {
+            logClick(isRunning = true, currentMode = currentAppMode, action = "berhenti")
             try {
                 val intent = Intent(this, PointerService::class.java)
                 stopService(intent)
@@ -91,23 +103,14 @@ abstract class BasePointerTileService : TileService() {
             return
         }
 
-        // Pointer sedang menyala di mode lain -> ganti mode tanpa menghentikan service
-        if (tileMode == PointerMode.MOUSE && !PointerModeController.isShizukuReady()) {
-            logClick(isRunning = true, currentMode = currentMode, action = "dibatalkan")
-            Logger.log("Tile", "alasan=Shizuku tidak berjalan atau izin belum diberikan")
-            launchMainActivityAndCollapse(startPointerOnLaunch = false)
-            return
-        }
-
-        logClick(isRunning = true, currentMode = currentMode, action = "gantiMode")
-        val switched = PointerModeController.setMode(this, tileMode)
-        if (switched) {
-            syncTileState(logUpdate = true)
-            requestBothTilesUpdate(this)
-        }
+        // Pointer sedang menyala di mode lain -> ganti ke target mode tanpa menghentikan service
+        logClick(isRunning = true, currentMode = currentAppMode, action = "gantiMode")
+        PointerModeController.setAppMode(this, targetAppMode)
+        syncTileState(logUpdate = true)
+        requestBothTilesUpdate(this)
     }
 
-    private fun logClick(isRunning: Boolean, currentMode: PointerMode, action: String) {
+    private fun logClick(isRunning: Boolean, currentMode: PointerAppMode, action: String) {
         Logger.log(
             "Tile",
             "tile=$tileLogName | pointerBerjalan=${if (isRunning) "ya" else "tidak"} | " +
@@ -115,10 +118,7 @@ abstract class BasePointerTileService : TileService() {
         )
     }
 
-    private fun checkStartPrerequisites(targetMode: PointerMode): String? {
-        if (targetMode == PointerMode.MOUSE && !PointerModeController.isShizukuReady()) {
-            return "Shizuku tidak berjalan atau izin belum diberikan"
-        }
+    private fun checkStartPrerequisites(): String? {
         val isAccessibilityReady =
             KeyboardAccessibilityService.isConnected.value && KeyboardAccessibilityService.instance != null
         if (!isAccessibilityReady && !OverlayManager.canDrawOverlays(this)) {
@@ -135,24 +135,32 @@ abstract class BasePointerTileService : TileService() {
 
     private fun syncTileState(logUpdate: Boolean) {
         val tile = qsTile ?: return
+        val currentAppMode = PointerModeController.appMode.value
         val isActive = PointerServiceController.isServiceRunning.value &&
-            PointerModeController.mode.value == tileMode
+            currentAppMode.toEngineMode() == tileMode
         val labelText = getString(labelResId)
         val statusText = getString(if (isActive) R.string.tile_state_active else R.string.tile_state_inactive)
+        val subtitleText = if (tileMode == PointerMode.MOUSE) {
+            val selectedMouseMode = resolveTargetAppMode()
+            val modeDetail = selectedMouseMode.displayName()
+            if (isActive) modeDetail else "$statusText · $modeDetail"
+        } else {
+            statusText
+        }
 
         tile.state = if (isActive) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
         tile.label = labelText
-        tile.contentDescription = "$labelText, $statusText"
+        tile.contentDescription = "$labelText, $subtitleText"
         tile.icon = Icon.createWithResource(this, iconResId)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            tile.subtitle = statusText
+            tile.subtitle = subtitleText
         }
         tile.updateTile()
 
         if (logUpdate) {
             Logger.log(
                 "Tile",
-                "tile=$tileLogName | status=${if (isActive) "aktif" else "mati"}"
+                "tile=$tileLogName | mode=${currentAppMode.name} | status=${if (isActive) "aktif" else "mati"}"
             )
         }
     }

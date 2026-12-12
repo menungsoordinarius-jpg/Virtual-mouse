@@ -11,10 +11,9 @@ import android.view.View
 import android.view.animation.LinearInterpolator
 
 /**
- * View kustom untuk menggambar kursor pointer di jendela TYPE_APPLICATION_OVERLAY.
- * - Saat ada backend aktif: kursor panah putih dengan garis tepi hitam (ujung panah tepat di posisi pointer).
- * - Saat HOLD aktif: lingkaran tipis di sekitar panah sebagai penanda "tertekan".
- * - Saat tidak ada backend sama sekali: ikon loading berputar (animasi 60 fps tanpa alokasi objek per frame).
+ * View kustom untuk menggambar kursor pointer di jendela overlay.
+ * Mendukung pengaturan tampilan (bentuk, warna, ukuran) untuk Mouse Bawaan Aplikasi
+ * serta panah standar untuk Mode Biasa.
  */
 class CursorView(context: Context) : View(context) {
 
@@ -32,6 +31,13 @@ class CursorView(context: Context) : View(context) {
     var isHiddenForUhidMouse: Boolean = false
         private set
 
+    var isHiddenByModeSetting: Boolean = false
+        private set
+
+    private var cursorStyle: AppCursorStyle = AppCursorStyle.ARROW
+    private var cursorColor: AppCursorColor = AppCursorColor.WHITE
+    private var cursorScale: Float = 1.0f
+
     private val density = resources.displayMetrics.density
     private fun dp(v: Float): Float = v * density
 
@@ -48,10 +54,17 @@ class CursorView(context: Context) : View(context) {
         strokeJoin = Paint.Join.ROUND
     }
 
-    // Penanda HOLD aktif: lingkaran tipis di sekitar panah
-    private val holdCenterX = dp(7f)
-    private val holdCenterY = dp(13f)
-    private val holdRingRadius = dp(18f)
+    private var circleRadius = dp(7.5f)
+    private var circleCenterDotRadius = dp(2.0f)
+    private val circleCenterDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.BLACK
+    }
+
+    // Penanda HOLD aktif: lingkaran tipis di sekitar panah/kursor
+    private var holdCenterX = dp(7f)
+    private var holdCenterY = dp(13f)
+    private var holdRingRadius = dp(18f)
     private val holdRingOuterPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = dp(2.4f)
@@ -69,13 +82,13 @@ class CursorView(context: Context) : View(context) {
     private val spinnerTrackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = dp(3f)
-        color = Color.argb(120, 15, 23, 42) // Slate gelap transparan
+        color = Color.argb(120, 15, 23, 42)
     }
     private val spinnerArcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = dp(3.2f)
         strokeCap = Paint.Cap.ROUND
-        color = Color.parseColor("#38BDF8") // Cyan cerah
+        color = Color.parseColor("#38BDF8")
     }
     private val spinnerDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
@@ -87,11 +100,11 @@ class CursorView(context: Context) : View(context) {
 
     init {
         setBackgroundColor(Color.TRANSPARENT)
-        buildArrowPath()
+        rebuildGeometryAndPaints()
     }
 
-    private fun buildArrowPath() {
-        val s = dp(1.15f)
+    private fun rebuildGeometryAndPaints() {
+        val s = dp(1.15f) * cursorScale
         arrowPath.reset()
         // Ujung panah berada tepat di (0, 0)
         arrowPath.moveTo(0f, 0f)
@@ -102,12 +115,47 @@ class CursorView(context: Context) : View(context) {
         arrowPath.lineTo(7f * s, 12f * s)
         arrowPath.lineTo(13f * s, 12f * s)
         arrowPath.close()
+
+        arrowFillPaint.color = cursorColor.fillColor
+        arrowStrokePaint.color = cursorColor.strokeColor
+        arrowStrokePaint.strokeWidth = dp(1.3f) * cursorScale.coerceIn(0.8f, 1.5f)
+
+        circleRadius = dp(7.5f) * cursorScale
+        circleCenterDotRadius = dp(2.0f) * cursorScale.coerceIn(0.8f, 1.5f)
+        circleCenterDotPaint.color = cursorColor.strokeColor
+
+        if (cursorStyle == AppCursorStyle.CIRCLE) {
+            holdCenterX = 0f
+            holdCenterY = 0f
+            holdRingRadius = dp(14f) * cursorScale
+        } else {
+            holdCenterX = dp(7f) * cursorScale
+            holdCenterY = dp(13f) * cursorScale
+            holdRingRadius = dp(18f) * cursorScale
+        }
+    }
+
+    fun applyAppearance(style: AppCursorStyle, color: AppCursorColor, sizePercent: Int) {
+        val clampedScale = (sizePercent.coerceIn(
+            AppMouseSettings.MIN_CURSOR_SIZE_PERCENT,
+            AppMouseSettings.MAX_CURSOR_SIZE_PERCENT
+        ) / 100f)
+        if (cursorStyle == style && cursorColor == color && cursorScale == clampedScale) {
+            return
+        }
+        cursorStyle = style
+        cursorColor = color
+        cursorScale = clampedScale
+        rebuildGeometryAndPaints()
+        if (!isHiddenForUhidMouse && !isHiddenByModeSetting) {
+            postInvalidateOnAnimation()
+        }
     }
 
     fun updatePosition(x: Float, y: Float) {
         pointerX = x
         pointerY = y
-        if (!isHiddenForUhidMouse) {
+        if (!isHiddenForUhidMouse && !isHiddenByModeSetting) {
             postInvalidateOnAnimation()
         }
     }
@@ -115,12 +163,12 @@ class CursorView(context: Context) : View(context) {
     fun setBackendReady(ready: Boolean) {
         val changed = isBackendReady != ready
         isBackendReady = ready
-        if (!isBackendReady && !isHiddenForUhidMouse) {
+        if (!isBackendReady && !isHiddenForUhidMouse && !isHiddenByModeSetting) {
             startSpinnerAnimation()
         } else {
             stopSpinnerAnimation()
         }
-        if (changed && !isHiddenForUhidMouse) {
+        if (changed && !isHiddenForUhidMouse && !isHiddenByModeSetting) {
             postInvalidateOnAnimation()
         }
     }
@@ -128,7 +176,7 @@ class CursorView(context: Context) : View(context) {
     fun setHolding(holding: Boolean) {
         if (isHolding == holding) return
         isHolding = holding
-        if (!isHiddenForUhidMouse) {
+        if (!isHiddenForUhidMouse && !isHiddenByModeSetting) {
             postInvalidateOnAnimation()
         }
     }
@@ -136,7 +184,18 @@ class CursorView(context: Context) : View(context) {
     fun setHiddenForUhidMouse(hidden: Boolean) {
         if (isHiddenForUhidMouse == hidden) return
         isHiddenForUhidMouse = hidden
-        if (hidden) {
+        if (hidden || isHiddenByModeSetting) {
+            stopSpinnerAnimation()
+        } else if (!isBackendReady) {
+            startSpinnerAnimation()
+        }
+        invalidate()
+    }
+
+    fun setHiddenByModeSetting(hidden: Boolean) {
+        if (isHiddenByModeSetting == hidden) return
+        isHiddenByModeSetting = hidden
+        if (hidden || isHiddenForUhidMouse) {
             stopSpinnerAnimation()
         } else if (!isBackendReady) {
             startSpinnerAnimation()
@@ -145,7 +204,7 @@ class CursorView(context: Context) : View(context) {
     }
 
     private fun startSpinnerAnimation() {
-        if (isHiddenForUhidMouse) return
+        if (isHiddenForUhidMouse || isHiddenByModeSetting) return
         if (spinnerAnimator == null) {
             spinnerAnimator = ValueAnimator.ofFloat(0f, 360f).apply {
                 duration = 1000L
@@ -169,28 +228,30 @@ class CursorView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        if (isHiddenForUhidMouse) return
+        if (isHiddenForUhidMouse || isHiddenByModeSetting) return
 
         canvas.save()
         canvas.translate(pointerX, pointerY)
 
         if (isBackendReady) {
             if (isHolding) {
-                // Lingkaran tipis di sekitar panah sebagai penanda HOLD (tertekan)
                 canvas.drawCircle(holdCenterX, holdCenterY, holdRingRadius, holdRingOuterPaint)
                 canvas.drawCircle(holdCenterX, holdCenterY, holdRingRadius, holdRingInnerPaint)
             }
-            // Gambar kursor panah putih bergaris tepi hitam
-            canvas.drawPath(arrowPath, arrowFillPaint)
-            canvas.drawPath(arrowPath, arrowStrokePaint)
+            if (cursorStyle == AppCursorStyle.CIRCLE) {
+                canvas.drawCircle(0f, 0f, circleRadius, arrowFillPaint)
+                canvas.drawCircle(0f, 0f, circleRadius, arrowStrokePaint)
+                canvas.drawCircle(0f, 0f, circleCenterDotRadius, circleCenterDotPaint)
+            } else {
+                canvas.drawPath(arrowPath, arrowFillPaint)
+                canvas.drawPath(arrowPath, arrowStrokePaint)
+            }
         } else {
-            // Gambar ikon loading yang berputar hanya saat tidak ada backend sama sekali
             canvas.drawCircle(0f, 0f, spinnerRadius, spinnerTrackPaint)
             canvas.save()
             canvas.rotate(currentSpinnerAngle)
             canvas.drawArc(spinnerRect, 0f, 100f, false, spinnerArcPaint)
             canvas.restore()
-            // Titik tengah sebagai penanda koordinat hotspot persis
             canvas.drawCircle(0f, 0f, dp(2.2f), spinnerDotPaint)
         }
 

@@ -33,14 +33,44 @@
     <string name="action_shizuku_permission_granted">Izin Telah Diberikan</string>
     <string name="action_refresh">Segarkan</string>
 
-    <string name="mode_mouse">Mouse</string>
-    <string name="mode_normal">Biasa</string>
-    <string name="mode_mouse_helper">Mode Mouse memakai Shizuku.</string>
+    <string name="mode_active_badge">Aktif</string>
+    <string name="mode_normal_title">Mode Biasa</string>
+    <string name="mode_normal_desc">Ketuk, tahan, dan geser jari langsung di layar.</string>
+    <string name="mode_app_mouse_title">Mouse Aplikasi</string>
+    <string name="mode_app_mouse_desc">Pointer gambar aplikasi lewat injeksi Shizuku.</string>
+    <string name="mode_system_mouse_title">Mouse Sistem</string>
+    <string name="mode_system_mouse_desc">Kursor sistem UHID (kamera game, hover, klik).</string>
+    <string name="mode_system_mouse_uhid_card_warn">UHID belum siap</string>
+
+    <string name="settings_normal_header">Pengaturan Mode Biasa</string>
+    <string name="option_normal_show_cursor">Tampilkan panah penunjuk di layar</string>
+    <string name="option_normal_show_cursor_helper">Nonaktifkan jika hanya ingin menyentuh layar tanpa gambar panah.</string>
+    <string name="option_force_accessibility_helper">Pakai layanan aksesibilitas meski Shizuku tersedia.</string>
+
+    <string name="settings_app_mouse_header">Pengaturan Mouse Bawaan Aplikasi</string>
+    <string name="app_mouse_shizuku_warn">Shizuku belum berjalan atau belum berizin. Mode tidak berpindah otomatis, tetapi injeksi Mouse Aplikasi membutuhkan Shizuku.</string>
+    <string name="app_mouse_appearance_title">Tampilan pointer</string>
+    <string name="app_mouse_cursor_shape">Bentuk pointer</string>
+    <string name="app_mouse_cursor_shape_arrow">Panah</string>
+    <string name="app_mouse_cursor_shape_circle">Lingkaran</string>
+    <string name="app_mouse_cursor_color">Warna pointer</string>
+    <string name="app_mouse_cursor_color_white">Putih</string>
+    <string name="app_mouse_cursor_color_blue">Biru</string>
+    <string name="app_mouse_cursor_color_green">Hijau</string>
+    <string name="app_mouse_cursor_color_yellow">Kuning</string>
+    <string name="app_mouse_cursor_size">Ukuran pointer</string>
+    <string name="app_mouse_cursor_size_value">%d%%</string>
+
+    <string name="settings_system_mouse_header">Pengaturan Mouse Bawaan Sistem Android</string>
+    <string name="system_mouse_uhid_warn_controller_off">UHID belum siap: nyalakan Controller (ON) agar mouse virtual UHID aktif. Mode tetap di Mouse Sistem.</string>
+    <string name="system_mouse_uhid_warn_edit_mode">UHID dijeda selama mode Edit Controller. Selesaikan Edit agar mouse sistem aktif kembali.</string>
+    <string name="system_mouse_uhid_warn_no_shizuku">UHID belum siap: Shizuku belum berjalan atau belum diberi izin.</string>
+    <string name="system_mouse_uhid_warn_pending">UHID belum siap: menunggu perangkat mouse virtual UHID tersambung di UserService.</string>
 
     <string name="action_start_pointer">Mulai Pointer</string>
     <string name="action_stop_pointer">Hentikan Pointer</string>
 
-    <string name="section_controller">Controller (Tahap 1)</string>
+    <string name="section_controller">Controller</string>
     <string name="label_controller_status">Status Controller</string>
     <string name="status_controller_off">Mati</string>
     <string name="action_controller_on">Controller ON</string>
@@ -57,9 +87,17 @@
     <string name="controller_double_tap_wait">Waktu tunggu ketuk 2x</string>
     <string name="controller_double_tap_wait_value">%d ms</string>
     <string name="controller_click_mode_helper">Ketuk 2x: ketuk = klik kiri, ketuk dua kali = klik kanan. Instan: ketuk 1 jari = klik kiri langsung, ketuk 2 jari = klik kanan.</string>
-    <string name="controller_helper">Tombol melayang &amp; mouse virtual UHID (kamera relatif + klik/drag) hanya aktif saat Controller ON. Saat OFF, Mode Mouse kembali normal.</string>
+    <string name="controller_helper">Atur tombol melayang, joystick WASD, dan skala tombol controller. Mouse virtual UHID aktif saat mode Mouse Sistem dipilih dan Controller ON.</string>
 
-    <string name="option_hover_realtime">Hover real-time (mode mouse)</string>
+    <string name="section_general_settings">Pengaturan Umum</string>
+    <string name="option_shake_to_stop">Goyang untuk berhenti</string>
+    <string name="option_shake_to_stop_helper">Goyangkan ponsel untuk menghentikan layanan pointer dan melepas tombol/drag yang tertahan.</string>
+    <string name="option_theme_mode">Tema aplikasi</string>
+    <string name="theme_system">Ikuti Sistem</string>
+    <string name="theme_light">Terang</string>
+    <string name="theme_dark">Gelap</string>
+
+    <string name="option_hover_realtime">Hover real-time</string>
     <string name="option_hover_realtime_helper">Kursor aplikasi di bawah ikut bergerak saat jari digeser. Matikan jika sentuhan terasa terputus.</string>
     <string name="option_click_mode">Gestur klik (eksperimental)</string>
     <string name="option_click_mode_balanced">Seimbang</string>

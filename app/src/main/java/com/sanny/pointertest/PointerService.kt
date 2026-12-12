@@ -242,7 +242,6 @@ class PointerService : Service() {
     private var pendingWindowRecreate: Boolean = false
     private var isHoldActive: Boolean = false
     private var isMouseButtonHeldInQueue: Boolean = false
-    private var pendingReturnToNormalOnShizukuDead: Boolean = false
     private var isServiceDestroyed: Boolean = false
 
     private var sensorManager: SensorManager? = null
@@ -670,6 +669,7 @@ class PointerService : Service() {
         override fun onSensorChanged(event: SensorEvent?) {
             if (event == null || event.sensor.type != Sensor.TYPE_ACCELEROMETER) return
             if (isServiceDestroyed || hasTriggeredShakeStop) return
+            if (!GeneralAppSettings.shakeToStopEnabled.value) return
 
             val x = event.values[0].toDouble()
             val y = event.values[1].toDouble()
@@ -995,10 +995,12 @@ class PointerService : Service() {
         )
 
         BackendSelector.init(applicationContext)
+        PointerModeController.ensureLoaded(applicationContext)
+        NormalModeSettings.ensureLoaded(applicationContext)
+        AppMouseSettings.ensureLoaded(applicationContext)
+        GeneralAppSettings.ensureLoaded(applicationContext)
         HoverRealtimeSettings.read(applicationContext)
-        if (PointerModeController.mode.value == PointerMode.MOUSE && !PointerModeController.isShizukuReady()) {
-            PointerModeController.forceReturnToNormalFromShizukuLoss()
-        }
+        ClickModeSettings.read(applicationContext)
         engine.setMode(PointerModeController.mode.value)
         setupPointerEngineCallbacks()
         serviceScope.launch(Dispatchers.IO) {
@@ -1011,8 +1013,10 @@ class PointerService : Service() {
         observeActiveBackend()
         observeAccessibilityConnection()
         observePointerMode()
+        observeCursorAppearanceSettings()
         observeHoverRealtime()
         observeUhidMouseActive()
+        observeShakeToStopSetting()
 
         BackendSelector.evaluate()
         updateCursorBackendReady()
@@ -1023,7 +1027,6 @@ class PointerService : Service() {
         startMainHeartbeat()
         startWatchdog()
         startPeriodicMemoryAndGcMonitor()
-        registerShakeDetector()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -1034,12 +1037,7 @@ class PointerService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_TOGGLE_MODE -> {
-                val target = if (PointerModeController.mode.value == PointerMode.MOUSE) {
-                    PointerMode.NORMAL
-                } else {
-                    PointerMode.MOUSE
-                }
-                PointerModeController.setMode(this, target)
+                PointerModeController.cycleNextAppMode(this)
                 updateNotification()
                 return START_STICKY
             }
@@ -1151,11 +1149,11 @@ class PointerService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val isMouseMode = PointerModeController.mode.value == PointerMode.MOUSE
-        val modeLabel = if (isMouseMode) "Mode Mouse" else "Mode Biasa"
-        val toggleActionLabel = if (isMouseMode) "Mode Biasa" else "Mode Mouse"
+        val appMode = PointerModeController.appMode.value
+        val modeLabel = appMode.displayName()
         val isHoverRealtime = HoverRealtimeSettings.read(this)
         val hoverActionLabel = if (isHoverRealtime) "Hover: ON" else "Hover: OFF"
+        val uhidReady = ControllerStateController.isUhidHardwareReady.value
 
         val toggleModeIntent = Intent(this, PointerService::class.java).apply {
             action = ACTION_TOGGLE_MODE
@@ -1177,19 +1175,28 @@ class PointerService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val contentText = when (appMode) {
+            PointerAppMode.NORMAL -> "Mode aktif: Mode Biasa"
+            PointerAppMode.APP_MOUSE -> "Mode aktif: Mouse Aplikasi (Shizuku) | $hoverActionLabel"
+            PointerAppMode.SYSTEM_MOUSE -> if (uhidReady) {
+                "Mode aktif: Mouse Sistem (UHID siap)"
+            } else {
+                "Mode aktif: Mouse Sistem (UHID belum siap)"
+            }
+        }
+
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Pointer aktif ($modeLabel)")
-            .setContentText(
-                if (isMouseMode) {
-                    "Mode aktif: Mode Mouse (Shizuku) | $hoverActionLabel"
-                } else {
-                    "Mode aktif: Mode Biasa"
-                }
-            )
+            .setContentText(contentText)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentIntent(openPendingIntent)
-            .addAction(android.R.drawable.ic_menu_manage, toggleActionLabel, toggleModePendingIntent)
-            .addAction(android.R.drawable.ic_menu_compass, hoverActionLabel, toggleHoverPendingIntent)
+            .addAction(android.R.drawable.ic_menu_manage, "Ganti Mode", toggleModePendingIntent)
+
+        if (appMode == PointerAppMode.APP_MOUSE) {
+            builder.addAction(android.R.drawable.ic_menu_compass, hoverActionLabel, toggleHoverPendingIntent)
+        }
+
+        return builder
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Hentikan", stopPendingIntent)
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
@@ -1303,12 +1310,28 @@ class PointerService : Service() {
     private fun createCursorWindow(targetWm: WindowManager?, useAccessibilityOverlay: Boolean) {
         val view = CursorView(this)
         view.updatePosition(engine.pointerX, engine.pointerY)
-        view.setBackendReady(BackendSelector.activeBackend.value != null)
+        view.setBackendReady(isSelectedModeBackendReady())
         view.setHolding(engine.isHolding)
-        val useHardwareCursor = PointerModeController.mode.value == PointerMode.MOUSE &&
-            ControllerStateController.isUhidMouseActive.value
+        val appMode = PointerModeController.appMode.value
+        val useHardwareCursor = isUhidMouseRoutingActive()
+        val hiddenBySetting = appMode == PointerAppMode.NORMAL && !NormalModeSettings.showCursor.value
+        if (appMode == PointerAppMode.APP_MOUSE) {
+            view.applyAppearance(
+                AppMouseSettings.cursorStyle.value,
+                AppMouseSettings.cursorColor.value,
+                AppMouseSettings.cursorSizePercent.value
+            )
+        } else {
+            view.applyAppearance(
+                AppCursorStyle.ARROW,
+                AppCursorColor.WHITE,
+                AppMouseSettings.DEFAULT_CURSOR_SIZE_PERCENT
+            )
+        }
         view.setHiddenForUhidMouse(useHardwareCursor)
-        view.visibility = if (useHardwareCursor) View.GONE else View.VISIBLE
+        view.setHiddenByModeSetting(hiddenBySetting)
+        val hideCursorWindow = useHardwareCursor || hiddenBySetting
+        view.visibility = if (hideCursorWindow) View.GONE else View.VISIBLE
         cursorView = view
 
         val layoutFlag = if (useAccessibilityOverlay) {
@@ -1334,7 +1357,7 @@ class PointerService : Service() {
             gravity = Gravity.TOP or Gravity.START
             x = 0
             y = 0
-            alpha = if (useHardwareCursor) 0f else if (useAccessibilityOverlay) 1.0f else 0.5f
+            alpha = if (hideCursorWindow) 0f else if (useAccessibilityOverlay) 1.0f else 0.5f
         }
 
         cursorLayoutParams = lp
@@ -1384,27 +1407,28 @@ class PointerService : Service() {
                 activeGesturePerfSession = session
                 val hoverRtEnabled = HoverRealtimeSettings.read(this@PointerService)
                 val clickMode = ClickModeSettings.read(this@PointerService)
-                val isMouse = PointerModeController.mode.value == PointerMode.MOUSE
-                val uhidMouseActive = isMouse && ControllerStateController.isUhidMouseActive.value
-                val effectiveHoverRt = if (uhidMouseActive) false else hoverRtEnabled
-                gestureHoverRealtimeOn = isMouse && effectiveHoverRt
+                val appMode = PointerModeController.appMode.value
+                val isAppMouse = appMode == PointerAppMode.APP_MOUSE
+                val isSystemMouse = appMode == PointerAppMode.SYSTEM_MOUSE
+                val uhidMouseActive = isUhidMouseRoutingActive()
+                val effectiveHoverRt = if (isAppMouse) hoverRtEnabled else false
+                gestureHoverRealtimeOn = isAppMouse && effectiveHoverRt
                 engine.setHoverRealtimeForGesture(effectiveHoverRt)
-                engine.setClickModeForGesture(clickMode)
-                if (isMouse) {
-                    val routeName = if (uhidMouseActive) "UHID_MOUSE_RELATIF" else "INJEKSI_LAMA"
+                engine.setClickModeForGesture(if (isAppMouse) clickMode else ClickMode.SEIMBANG)
+                if (isSystemMouse) {
+                    val routeName = if (uhidMouseActive) "UHID_MOUSE_RELATIF" else "UHID_BELUM_SIAP"
                     Logger.log(
                         "Mouse",
                         "Jalur geseran jari: $routeName (controllerOn=${ControllerStateController.isControllerOn.value}, " +
-                            "uhidMouse=${ControllerStateController.isUhidMouseActive.value}, mode=${PointerModeController.mode.value})"
+                            "uhidReady=${ControllerStateController.isUhidHardwareReady.value}, mode=$appMode)"
                     )
-                } else if (ControllerStateController.isUhidMouseActive.value) {
+                } else if (isAppMouse) {
                     Logger.log(
                         "Mouse",
-                        "Jalur geseran jari: MODE_BIASA (controllerOn=${ControllerStateController.isControllerOn.value}, " +
-                            "uhidMouse=true, mode=${PointerModeController.mode.value})"
+                        "Jalur geseran jari: MOUSE_APLIKASI (mode=$appMode, hoverRealtime=$effectiveHoverRt)"
                     )
                 }
-                if (isMouse && !uhidMouseActive) {
+                if (isAppMouse) {
                     injectionChannel.trySend(GestureCommand.MouseBeginGesture(effectiveHoverRt, session))
                 }
             }
@@ -1440,7 +1464,7 @@ class PointerService : Service() {
                 "sejakUpdateKursor=$sinceCursorLayout | sejakUpdateZona=$sinceZoneLayout | sejakSuntikMouse=$sinceMouseInject"
             }
             cancelHoverRealtimeDiagProvider = { nowUptime ->
-                if (PointerModeController.mode.value == PointerMode.MOUSE && gestureHoverRealtimeOn) {
+                if (PointerModeController.appMode.value == PointerAppMode.APP_MOUSE && gestureHoverRealtimeOn) {
                     val sinceFlagMs = if (gestureFlagSetTimeMs > 0L) {
                         "${(nowUptime - gestureFlagSetTimeMs).coerceAtLeast(0L)} ms"
                     } else {
@@ -1594,18 +1618,15 @@ class PointerService : Service() {
     private fun setupPointerEngineCallbacks() {
         // Gerakan mulus 60 fps ke CursorView dan pembaruan lubang TouchZoneView
         engine.onPositionChanged = { x, y ->
-            val useHardwareCursor = PointerModeController.mode.value == PointerMode.MOUSE &&
-                ControllerStateController.isUhidMouseActive.value
-            if (!useHardwareCursor) {
+            if (!isUhidMouseRoutingActive()) {
                 cursorView?.updatePosition(x, y)
                 touchZoneView?.updatePointerHole(x, y)
             }
         }
 
-        // Gerakan relatif tanpa clamp ke mouse virtual UHID saat Controller ON
+        // Gerakan relatif tanpa clamp ke mouse virtual UHID saat Mouse Sistem aktif dan Controller ON
         engine.onMouseRelativeMoved = { dx, dy ->
-            if (PointerModeController.mode.value == PointerMode.MOUSE &&
-                ControllerStateController.isUhidMouseActive.value &&
+            if (isUhidMouseRoutingActive() &&
                 !ControllerStateController.isRawTouchMouseActive.value
             ) {
                 ControllerService.sendUhidMouseMove(dx, dy)
@@ -1642,7 +1663,7 @@ class PointerService : Service() {
 
         // Gestur mode mouse: Hover, Klik Kiri/Kanan, Drag Kiri/Kanan, Scroll 2 Jari
         engine.onMouseHoverMoved = { targetX, targetY, reason ->
-            if (!ControllerStateController.isUhidMouseActive.value) {
+            if (PointerModeController.appMode.value == PointerAppMode.APP_MOUSE && !isUhidMouseRoutingActive()) {
                 injectionChannel.trySend(
                     GestureCommand.MouseHoverMove(targetX, targetY, reason, isRealtime = false)
                 )
@@ -1650,7 +1671,7 @@ class PointerService : Service() {
         }
 
         engine.onMouseRealtimeHoverTick = { targetX, targetY ->
-            if (!ControllerStateController.isUhidMouseActive.value) {
+            if (PointerModeController.appMode.value == PointerAppMode.APP_MOUSE && !isUhidMouseRoutingActive()) {
                 injectionChannel.trySend(
                     GestureCommand.MouseHoverMove(targetX, targetY, "hoverRealtime", isRealtime = true)
                 )
@@ -1658,7 +1679,7 @@ class PointerService : Service() {
         }
 
         engine.onMouseRealtimeHoverEnd = { targetX, targetY ->
-            if (!ControllerStateController.isUhidMouseActive.value) {
+            if (PointerModeController.appMode.value == PointerAppMode.APP_MOUSE && !isUhidMouseRoutingActive()) {
                 injectionChannel.trySend(
                     GestureCommand.MouseRealtimeHoverEnd(
                         x = targetX,
@@ -1670,7 +1691,7 @@ class PointerService : Service() {
         }
 
         engine.onMouseGestureEndedForSummary = { isCancel ->
-            if (!ControllerStateController.isUhidMouseActive.value) {
+            if (PointerModeController.appMode.value == PointerAppMode.APP_MOUSE && !isUhidMouseRoutingActive()) {
                 injectionChannel.trySend(
                     GestureCommand.MouseEndGestureSummary(isCancel, activeGesturePerfSession)
                 )
@@ -1682,81 +1703,106 @@ class PointerService : Service() {
         }
 
         engine.onMouseLeftClick = { targetX, targetY ->
-            if (ControllerStateController.isUhidMouseActive.value) {
-                injectionChannel.trySend(GestureCommand.UhidMouseClick(MotionEvent.BUTTON_PRIMARY))
-            } else {
-                injectionChannel.trySend(
-                    GestureCommand.MouseClick(targetX, targetY, MotionEvent.BUTTON_PRIMARY)
-                )
+            when {
+                isUhidMouseRoutingActive() -> {
+                    injectionChannel.trySend(GestureCommand.UhidMouseClick(MotionEvent.BUTTON_PRIMARY))
+                }
+                PointerModeController.appMode.value == PointerAppMode.APP_MOUSE -> {
+                    injectionChannel.trySend(
+                        GestureCommand.MouseClick(targetX, targetY, MotionEvent.BUTTON_PRIMARY)
+                    )
+                }
+                else -> {
+                    Logger.log("Mouse", "Klik kiri diabaikan: Mouse Sistem dipilih tetapi UHID belum siap.")
+                }
             }
         }
 
         engine.onMouseRightClick = { targetX, targetY ->
-            if (ControllerStateController.isUhidMouseActive.value) {
-                injectionChannel.trySend(GestureCommand.UhidMouseClick(MotionEvent.BUTTON_SECONDARY))
-            } else {
-                injectionChannel.trySend(
-                    GestureCommand.MouseClick(targetX, targetY, MotionEvent.BUTTON_SECONDARY)
-                )
+            when {
+                isUhidMouseRoutingActive() -> {
+                    injectionChannel.trySend(GestureCommand.UhidMouseClick(MotionEvent.BUTTON_SECONDARY))
+                }
+                PointerModeController.appMode.value == PointerAppMode.APP_MOUSE -> {
+                    injectionChannel.trySend(
+                        GestureCommand.MouseClick(targetX, targetY, MotionEvent.BUTTON_SECONDARY)
+                    )
+                }
+                else -> {
+                    Logger.log("Mouse", "Klik kanan diabaikan: Mouse Sistem dipilih tetapi UHID belum siap.")
+                }
             }
         }
 
         engine.onMouseDragStarted = { targetX, targetY, button ->
-            isMouseButtonHeldInQueue = true
-            if (ControllerStateController.isUhidMouseActive.value) {
-                if (ControllerStateController.isRawTouchMouseActive.value) {
-                    uhidDragAwaitingRawFingerUp = true
+            when {
+                isUhidMouseRoutingActive() -> {
+                    isMouseButtonHeldInQueue = true
+                    if (ControllerStateController.isRawTouchMouseActive.value) {
+                        uhidDragAwaitingRawFingerUp = true
+                    }
+                    injectionChannel.trySend(GestureCommand.UhidMouseDragStart(button))
                 }
-                injectionChannel.trySend(GestureCommand.UhidMouseDragStart(button))
-            } else {
-                cursorView?.setHolding(true)
-                injectionChannel.trySend(GestureCommand.MouseDragStart(targetX, targetY, button))
+                PointerModeController.appMode.value == PointerAppMode.APP_MOUSE -> {
+                    isMouseButtonHeldInQueue = true
+                    cursorView?.setHolding(true)
+                    injectionChannel.trySend(GestureCommand.MouseDragStart(targetX, targetY, button))
+                }
+                else -> {
+                    Logger.log("Mouse", "Drag diabaikan: Mouse Sistem dipilih tetapi UHID belum siap.")
+                }
             }
         }
 
         engine.onMouseDragMoved = { targetX, targetY, button ->
-            if (!ControllerStateController.isUhidMouseActive.value) {
+            if (PointerModeController.appMode.value == PointerAppMode.APP_MOUSE && !isUhidMouseRoutingActive()) {
                 injectionChannel.trySend(GestureCommand.MouseDragMove(targetX, targetY, button))
             }
         }
 
         engine.onMouseDragEnded = { targetX, targetY, totalDx, totalDy, button, isCancel ->
             cursorView?.setHolding(false)
-            if (ControllerStateController.isUhidMouseActive.value) {
-                if (!(isCancel && uhidDragAwaitingRawFingerUp)) {
+            when {
+                isUhidMouseRoutingActive() -> {
+                    if (!(isCancel && uhidDragAwaitingRawFingerUp)) {
+                        injectionChannel.trySend(
+                            GestureCommand.UhidMouseDragEnd(
+                                button = button,
+                                totalDx = totalDx,
+                                totalDy = totalDy,
+                                isCancel = isCancel
+                            )
+                        )
+                    }
+                }
+                PointerModeController.appMode.value == PointerAppMode.APP_MOUSE -> {
                     injectionChannel.trySend(
-                        GestureCommand.UhidMouseDragEnd(
-                            button = button,
+                        GestureCommand.MouseDragEnd(
+                            x = targetX,
+                            y = targetY,
                             totalDx = totalDx,
                             totalDy = totalDy,
+                            button = button,
                             isCancel = isCancel
                         )
                     )
                 }
-            } else {
-                injectionChannel.trySend(
-                    GestureCommand.MouseDragEnd(
-                        x = targetX,
-                        y = targetY,
-                        totalDx = totalDx,
-                        totalDy = totalDy,
-                        button = button,
-                        isCancel = isCancel
-                    )
-                )
             }
         }
 
         engine.onMouseScroll = { targetX, targetY, vScroll ->
-            if (ControllerStateController.isUhidMouseActive.value) {
-                ControllerService.sendUhidMouseWheel(vScroll)
-            } else {
-                injectionChannel.trySend(GestureCommand.MouseScroll(targetX, targetY, vScroll))
+            when {
+                isUhidMouseRoutingActive() -> {
+                    ControllerService.sendUhidMouseWheel(vScroll)
+                }
+                PointerModeController.appMode.value == PointerAppMode.APP_MOUSE -> {
+                    injectionChannel.trySend(GestureCommand.MouseScroll(targetX, targetY, vScroll))
+                }
             }
         }
 
         engine.onMouseNotTouchableRequired = { reason ->
-            if (!ControllerStateController.isUhidMouseActive.value) {
+            if (PointerModeController.appMode.value == PointerAppMode.APP_MOUSE && !isUhidMouseRoutingActive()) {
                 handleMouseTouchZoneTouchable(touchable = false, reason = reason)
             }
         }
@@ -2867,7 +2913,7 @@ class PointerService : Service() {
 
     private fun handleMouseTouchZoneTouchable(touchable: Boolean, reason: String = "") {
         if (!touchable) {
-            if (PointerModeController.mode.value != PointerMode.MOUSE) return
+            if (PointerModeController.appMode.value != PointerAppMode.APP_MOUSE) return
             if (!zoneDisabledByMouseTouch) {
                 zoneDisabledByMouseTouch = true
                 applyZoneTouchableOnMain(
@@ -3020,7 +3066,7 @@ class PointerService : Service() {
                             ControllerStateController.isUhidMouseActive,
                             ControllerStateController.isControllerOn,
                             ControllerStateController.isEditMode,
-                            PointerModeController.mode
+                            PointerModeController.appMode
                         ).first {
                             isServiceDestroyed ||
                                 uhidSwipeActive ||
@@ -3072,7 +3118,7 @@ class PointerService : Service() {
             !ControllerStateController.isUhidMouseActive.value ||
             !ControllerStateController.isControllerOn.value ||
             ControllerStateController.isEditMode.value ||
-            PointerModeController.mode.value != PointerMode.MOUSE
+            PointerModeController.appMode.value != PointerAppMode.SYSTEM_MOUSE
     }
 
     private suspend fun awaitRawFingersUpForUhidClickOrDrag() {
@@ -3084,7 +3130,7 @@ class PointerService : Service() {
                     ControllerStateController.isUhidMouseActive,
                     ControllerStateController.isControllerOn,
                     ControllerStateController.isEditMode,
-                    PointerModeController.mode
+                    PointerModeController.appMode
                 ).first {
                     shouldStopWaitingForRawFingerUp()
                 }
@@ -3366,46 +3412,35 @@ class PointerService : Service() {
         } catch (_: Throwable) {}
     }
 
-    private fun updateCursorBackendReady() {
-        val ready = if (PointerModeController.mode.value == PointerMode.MOUSE) {
-            PointerModeController.isShizukuReady()
-        } else {
-            BackendSelector.activeBackend.value != null
+    private fun isSelectedModeBackendReady(): Boolean {
+        return when (PointerModeController.appMode.value) {
+            PointerAppMode.NORMAL -> BackendSelector.activeBackend.value != null
+            PointerAppMode.APP_MOUSE -> PointerModeController.isShizukuReady()
+            PointerAppMode.SYSTEM_MOUSE -> ControllerStateController.isUhidMouseActive.value
         }
-        cursorView?.setBackendReady(ready)
+    }
+
+    private fun updateCursorBackendReady() {
+        cursorView?.setBackendReady(isSelectedModeBackendReady())
     }
 
     private fun handleShizukuUnavailableInMouseMode() {
-        if (PointerModeController.mode.value == PointerMode.MOUSE && !PointerModeController.isShizukuReady()) {
-            try {
-                if (isMouseButtonHeldInQueue || engine.isGestureActive) {
-                    pendingReturnToNormalOnShizukuDead = true
-                    Logger.log(
-                        "Mode",
-                        "Shizuku mati saat tombol/gestur mouse aktif; kembali ke NORMAL ditunda hingga dilepas."
-                    )
-                } else {
-                    pendingReturnToNormalOnShizukuDead = false
-                    PointerModeController.forceReturnToNormalFromShizukuLoss()
-                }
-            } finally {
-                if (!engine.isGestureActive) {
-                    handleMouseTouchZoneTouchable(true)
-                }
+        val currentMode = PointerModeController.appMode.value
+        if (currentMode == PointerAppMode.NORMAL || PointerModeController.isShizukuReady()) return
+        try {
+            Logger.log(
+                "Mode",
+                "Shizuku tidak tersedia pada ${currentMode.displayName()}; mode tetap dipertahankan (tidak berpindah otomatis)."
+            )
+        } finally {
+            if (!engine.isGestureActive && zoneDisabledByMouseTouch) {
+                handleMouseTouchZoneTouchable(true)
             }
         }
     }
 
     private fun checkPendingActionsBetweenGestures() {
         if (isServiceDestroyed) return
-
-        if (pendingReturnToNormalOnShizukuDead &&
-            !isMouseButtonHeldInQueue &&
-            !engine.isGestureActive
-        ) {
-            pendingReturnToNormalOnShizukuDead = false
-            PointerModeController.forceReturnToNormalFromShizukuLoss()
-        }
 
         if (pendingZoneKeyboardResize &&
             !isTouchActiveInZone &&
@@ -3445,23 +3480,51 @@ class PointerService : Service() {
 
     private fun observePointerMode() {
         serviceScope.launch {
-            PointerModeController.mode.collect { newMode ->
+            PointerModeController.appMode.collect { newAppMode ->
+                val newEngineMode = newAppMode.toEngineMode()
                 try {
-                    if (engine.mode != newMode) {
-                        engine.setMode(newMode)
+                    if (engine.mode != newEngineMode) {
+                        engine.setMode(newEngineMode)
+                        cursorView?.setHolding(false)
+                    } else {
+                        engine.cancelAll()
                         cursorView?.setHolding(false)
                     }
-                    if (newMode == PointerMode.NORMAL) {
-                        pendingReturnToNormalOnShizukuDead = false
-                    }
                 } finally {
-                    if (newMode == PointerMode.NORMAL && zoneDisabledByMouseTouch) {
+                    if (newAppMode != PointerAppMode.APP_MOUSE && zoneDisabledByMouseTouch) {
                         handleMouseTouchZoneTouchable(true)
                     }
                 }
+                applyCursorAppearanceAndVisibility()
                 updateNotification()
                 updateCursorBackendReady()
                 BasePointerTileService.requestBothTilesUpdate(this@PointerService)
+            }
+        }
+    }
+
+    private fun observeCursorAppearanceSettings() {
+        serviceScope.launch {
+            combine(
+                PointerModeController.appMode,
+                NormalModeSettings.showCursor,
+                AppMouseSettings.cursorStyle,
+                AppMouseSettings.cursorColor,
+                AppMouseSettings.cursorSizePercent
+            ) { _, _, _, _, _ -> Unit }.collect {
+                applyCursorAppearanceAndVisibility()
+            }
+        }
+    }
+
+    private fun observeShakeToStopSetting() {
+        serviceScope.launch {
+            GeneralAppSettings.shakeToStopEnabled.collect { enabled ->
+                if (enabled) {
+                    registerShakeDetector()
+                } else {
+                    unregisterShakeDetector()
+                }
             }
         }
     }
@@ -3475,22 +3538,42 @@ class PointerService : Service() {
     }
 
     private fun isUhidMouseRoutingActive(): Boolean {
-        return PointerModeController.mode.value == PointerMode.MOUSE &&
+        return PointerModeController.appMode.value == PointerAppMode.SYSTEM_MOUSE &&
             ControllerStateController.isControllerOn.value &&
             !ControllerStateController.isEditMode.value &&
             ControllerStateController.isUhidMouseActive.value
     }
 
-    private fun applyCursorVisibilityForUhidMouse(useHardwareCursor: Boolean) {
+    private fun applyCursorAppearanceAndVisibility(
+        useHardwareCursor: Boolean = isUhidMouseRoutingActive()
+    ) {
         val view = cursorView
         val lp = cursorLayoutParams
         val wm = cursorWindowManager ?: windowManager
+        val appMode = PointerModeController.appMode.value
+        val hiddenBySetting = appMode == PointerAppMode.NORMAL && !NormalModeSettings.showCursor.value
+
+        if (appMode == PointerAppMode.APP_MOUSE) {
+            view?.applyAppearance(
+                AppMouseSettings.cursorStyle.value,
+                AppMouseSettings.cursorColor.value,
+                AppMouseSettings.cursorSizePercent.value
+            )
+        } else {
+            view?.applyAppearance(
+                AppCursorStyle.ARROW,
+                AppCursorColor.WHITE,
+                AppMouseSettings.DEFAULT_CURSOR_SIZE_PERCENT
+            )
+        }
 
         view?.setHiddenForUhidMouse(useHardwareCursor)
-        view?.visibility = if (useHardwareCursor) View.GONE else View.VISIBLE
+        view?.setHiddenByModeSetting(hiddenBySetting)
+        val shouldHideWindow = useHardwareCursor || hiddenBySetting
+        view?.visibility = if (shouldHideWindow) View.GONE else View.VISIBLE
 
         if (view != null && lp != null && wm != null) {
-            val targetAlpha = if (useHardwareCursor) {
+            val targetAlpha = if (shouldHideWindow) {
                 0f
             } else if (currentUsingAccessibilityOverlay == true) {
                 1.0f
@@ -3500,7 +3583,7 @@ class PointerService : Service() {
             if (lp.alpha != targetAlpha) {
                 lp.alpha = targetAlpha
                 try {
-                    timedUpdateViewLayout(wm, view, lp, "kursor", "applyCursorVisibilityForUhidMouse")
+                    timedUpdateViewLayout(wm, view, lp, "kursor", "applyCursorAppearanceAndVisibility")
                 } catch (_: Throwable) {}
             }
         }
@@ -3514,13 +3597,15 @@ class PointerService : Service() {
                 ControllerStateController.isUhidMouseActive,
                 ControllerStateController.isControllerOn,
                 ControllerStateController.isEditMode,
-                PointerModeController.mode,
+                PointerModeController.appMode,
                 ControllerStateController.isRawTouchMouseActive
-            ) { uhidActive, controllerOn, editMode, mode, rawActive ->
-                val useHw = uhidActive && controllerOn && !editMode && mode == PointerMode.MOUSE
+            ) { uhidActive, controllerOn, editMode, appMode, rawActive ->
+                val useHw = uhidActive && controllerOn && !editMode && appMode == PointerAppMode.SYSTEM_MOUSE
                 Pair(useHw, useHw && rawActive)
             }.collect { (useHardwareCursor, useRawGetevent) ->
-                applyCursorVisibilityForUhidMouse(useHardwareCursor)
+                applyCursorAppearanceAndVisibility(useHardwareCursor)
+                updateCursorBackendReady()
+                updateNotification()
                 if (useHardwareCursor) {
                     if (zoneDisabledByMouseTouch) {
                         handleMouseTouchZoneTouchable(true, "mouse UHID aktif")

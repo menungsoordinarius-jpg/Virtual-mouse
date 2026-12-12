@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.text.TextUtils
+import android.util.TypedValue
 import android.view.View
 import android.widget.SeekBar
 import android.widget.Toast
@@ -43,6 +44,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
     private val SHIZUKU_REQ_CODE = 1001
     private var isUpdatingHoverRealtimeSwitch = false
+    private var isUpdatingNormalShowCursorSwitch = false
+    private var isUpdatingShakeToStopSwitch = false
 
     private val overlayPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -103,6 +106,8 @@ class MainActivity : AppCompatActivity() {
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        GeneralAppSettings.ensureLoaded(this)
+        GeneralAppSettings.applyTheme()
         super.onCreate(savedInstanceState)
         LogConsoleStore.init()
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -112,6 +117,9 @@ class MainActivity : AppCompatActivity() {
         applySystemBarsAppearanceAndInsets()
         binding.tvAppVersion.text = "v${BuildConfig.VERSION_NAME}"
         BackendSelector.init(this)
+        PointerModeController.ensureLoaded(this)
+        NormalModeSettings.ensureLoaded(this)
+        AppMouseSettings.ensureLoaded(this)
         ControllerConfigStore.ensureLoaded(this)
 
         setupShizukuListeners()
@@ -143,12 +151,17 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         updateShizukuStatus()
         updateAccessibilityStatus()
+        updateModeSelection(PointerModeController.appMode.value)
+        updateNormalShowCursorSwitch(NormalModeSettings.showCursor.value)
+        updateAppMouseAppearanceUi()
         updateHoverRealtimeSwitch(HoverRealtimeSettings.read(this))
         updateClickModeSelection(ClickModeSettings.read(this))
         updateCameraSensitivityUi(ControllerConfigStore.cameraSensitivity.value)
         updateButtonScaleUi(ControllerConfigStore.buttonScalePercent.value)
         updateUhidClickModeUi(ControllerConfigStore.uhidClickMode.value)
         updateUhidDoubleTapWaitUi(ControllerConfigStore.uhidDoubleTapWaitMs.value)
+        updateShakeToStopSwitch(GeneralAppSettings.shakeToStopEnabled.value)
+        updateThemeSelectionUi(GeneralAppSettings.themeMode.value)
     }
 
     override fun onDestroy() {
@@ -261,12 +274,7 @@ class MainActivity : AppCompatActivity() {
             "Shizuku: ${if (isPingSuccess) "Berjalan" else "Mati"} | Izin: ${if (hasPermission) "Diberikan" else "Belum"}"
         )
         BackendSelector.evaluate()
-        if (!PointerServiceController.isServiceRunning.value &&
-            PointerModeController.mode.value == PointerMode.MOUSE &&
-            !(isPingSuccess && hasPermission)
-        ) {
-            PointerModeController.forceReturnToNormalFromShizukuLoss()
-        }
+        updateModeWarnings()
     }
 
     private fun requestShizukuPermission() {
@@ -327,21 +335,65 @@ class MainActivity : AppCompatActivity() {
             Logger.log("Console", "Semua baris log berhasil disalin dari layar utama.")
         }
 
+        updateModeSelection(PointerModeController.appMode.value)
+        binding.cardModeNormal.setOnClickListener {
+            PointerModeController.setAppMode(this, PointerAppMode.NORMAL)
+        }
+        binding.cardModeAppMouse.setOnClickListener {
+            PointerModeController.setAppMode(this, PointerAppMode.APP_MOUSE)
+        }
+        binding.cardModeSystemMouse.setOnClickListener {
+            PointerModeController.setAppMode(this, PointerAppMode.SYSTEM_MOUSE)
+        }
+
+        // Pengaturan Mode Biasa
+        updateNormalShowCursorSwitch(NormalModeSettings.showCursor.value)
+        binding.switchNormalShowCursor.setOnCheckedChangeListener { _, isChecked ->
+            if (isUpdatingNormalShowCursorSwitch) return@setOnCheckedChangeListener
+            NormalModeSettings.setShowCursor(this, isChecked)
+        }
+
         binding.switchForceAccessibility.isChecked = BackendSelector.forceAccessibility.value
         binding.switchForceAccessibility.setOnCheckedChangeListener { _, isChecked ->
             BackendSelector.setForceAccessibility(this, isChecked)
         }
 
-        updateModeSelection(PointerModeController.mode.value)
-        binding.cardModeMouse.setOnClickListener {
-            val accepted = PointerModeController.setMode(this, PointerMode.MOUSE)
-            if (!accepted) {
-                updateModeSelection(PointerModeController.mode.value)
+        // Pengaturan Mouse Bawaan Aplikasi
+        updateAppMouseAppearanceUi()
+        binding.cardAppCursorArrow.setOnClickListener {
+            AppMouseSettings.setCursorStyle(this, AppCursorStyle.ARROW)
+        }
+        binding.cardAppCursorCircle.setOnClickListener {
+            AppMouseSettings.setCursorStyle(this, AppCursorStyle.CIRCLE)
+        }
+        binding.cardAppColorWhite.setOnClickListener {
+            AppMouseSettings.setCursorColor(this, AppCursorColor.WHITE)
+        }
+        binding.cardAppColorBlue.setOnClickListener {
+            AppMouseSettings.setCursorColor(this, AppCursorColor.BLUE)
+        }
+        binding.cardAppColorGreen.setOnClickListener {
+            AppMouseSettings.setCursorColor(this, AppCursorColor.GREEN)
+        }
+        binding.cardAppColorYellow.setOnClickListener {
+            AppMouseSettings.setCursorColor(this, AppCursorColor.YELLOW)
+        }
+        binding.seekAppCursorSize.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                val sizePercent = AppMouseSettings.MIN_CURSOR_SIZE_PERCENT + progress
+                binding.tvAppCursorSizeValue.text = getString(
+                    R.string.app_mouse_cursor_size_value,
+                    sizePercent
+                )
+                if (fromUser) {
+                    AppMouseSettings.setCursorSizePercent(this@MainActivity, sizePercent)
+                }
             }
-        }
-        binding.cardModeNormal.setOnClickListener {
-            PointerModeController.setMode(this, PointerMode.NORMAL)
-        }
+
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        })
 
         updateHoverRealtimeSwitch(HoverRealtimeSettings.read(this))
         binding.switchHoverRealtime.setOnCheckedChangeListener { _, isChecked ->
@@ -355,6 +407,24 @@ class MainActivity : AppCompatActivity() {
         }
         binding.cardClickModeFast.setOnClickListener {
             ClickModeSettings.set(this, ClickMode.CEPAT)
+        }
+
+        // Pengaturan Umum
+        updateShakeToStopSwitch(GeneralAppSettings.shakeToStopEnabled.value)
+        binding.switchShakeToStop.setOnCheckedChangeListener { _, isChecked ->
+            if (isUpdatingShakeToStopSwitch) return@setOnCheckedChangeListener
+            GeneralAppSettings.setShakeToStopEnabled(this, isChecked)
+        }
+
+        updateThemeSelectionUi(GeneralAppSettings.themeMode.value)
+        binding.cardThemeSystem.setOnClickListener {
+            GeneralAppSettings.setThemeMode(this, AppThemeMode.SYSTEM)
+        }
+        binding.cardThemeLight.setOnClickListener {
+            GeneralAppSettings.setThemeMode(this, AppThemeMode.LIGHT)
+        }
+        binding.cardThemeDark.setOnClickListener {
+            GeneralAppSettings.setThemeMode(this, AppThemeMode.DARK)
         }
 
         binding.btnToggleController.setOnClickListener {
@@ -564,8 +634,44 @@ class MainActivity : AppCompatActivity() {
         }
 
         lifecycleScope.launch {
-            PointerModeController.mode.collect { mode ->
-                updateModeSelection(mode)
+            PointerModeController.appMode.collect { appMode ->
+                updateModeSelection(appMode)
+            }
+        }
+
+        lifecycleScope.launch {
+            NormalModeSettings.showCursor.collect { enabled ->
+                updateNormalShowCursorSwitch(enabled)
+            }
+        }
+
+        lifecycleScope.launch {
+            AppMouseSettings.cursorStyle.collect {
+                updateAppMouseAppearanceUi()
+            }
+        }
+
+        lifecycleScope.launch {
+            AppMouseSettings.cursorColor.collect {
+                updateAppMouseAppearanceUi()
+            }
+        }
+
+        lifecycleScope.launch {
+            AppMouseSettings.cursorSizePercent.collect {
+                updateAppMouseAppearanceUi()
+            }
+        }
+
+        lifecycleScope.launch {
+            GeneralAppSettings.shakeToStopEnabled.collect { enabled ->
+                updateShakeToStopSwitch(enabled)
+            }
+        }
+
+        lifecycleScope.launch {
+            GeneralAppSettings.themeMode.collect { mode ->
+                updateThemeSelectionUi(mode)
             }
         }
 
@@ -584,12 +690,20 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             ControllerStateController.isControllerOn.collect {
                 updateControllerUi()
+                updateModeWarnings()
             }
         }
 
         lifecycleScope.launch {
             ControllerStateController.isEditMode.collect {
                 updateControllerUi()
+                updateModeWarnings()
+            }
+        }
+
+        lifecycleScope.launch {
+            ControllerStateController.isUhidHardwareReady.collect {
+                updateModeWarnings()
             }
         }
 
@@ -717,20 +831,170 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun updateModeSelection(mode: PointerMode) {
+    private fun dpToPx(dp: Int): Int {
+        return (dp * resources.displayMetrics.density).roundToInt().coerceAtLeast(1)
+    }
+
+    private fun resolveThemeAttrColor(attrResId: Int, fallbackColorRes: Int): Int {
+        val tv = TypedValue()
+        return if (theme.resolveAttribute(attrResId, tv, true)) {
+            if (tv.resourceId != 0) ContextCompat.getColor(this, tv.resourceId) else tv.data
+        } else {
+            ContextCompat.getColor(this, fallbackColorRes)
+        }
+    }
+
+    private fun updateModeSelection(appMode: PointerAppMode) {
+        val activeBg = ContextCompat.getColor(this, R.color.oneui_primary_container)
+        val inactiveBg = resolveThemeAttrColor(R.attr.oneUiCardColor, R.color.oneui_card)
+        val activeStrokeColor = ContextCompat.getColor(this, R.color.oneui_primary)
+        val inactiveStrokeColor = resolveThemeAttrColor(R.attr.oneUiDividerColor, R.color.oneui_divider)
+        val activeIconTint = ContextCompat.getColor(this, R.color.oneui_primary)
+        val inactiveIconTint = resolveThemeAttrColor(R.attr.oneUiTextSecondary, R.color.oneui_text_secondary)
+        val activeStrokePx = dpToPx(2)
+        val inactiveStrokePx = dpToPx(1)
+
+        fun applyCardState(
+            card: com.google.android.material.card.MaterialCardView,
+            icon: android.widget.ImageView,
+            activeBadge: android.widget.TextView,
+            isActive: Boolean
+        ) {
+            card.setCardBackgroundColor(if (isActive) activeBg else inactiveBg)
+            card.strokeColor = if (isActive) activeStrokeColor else inactiveStrokeColor
+            card.strokeWidth = if (isActive) activeStrokePx else inactiveStrokePx
+            card.isSelected = isActive
+            icon.setColorFilter(if (isActive) activeIconTint else inactiveIconTint)
+            activeBadge.visibility = if (isActive) View.VISIBLE else View.INVISIBLE
+        }
+
+        applyCardState(
+            binding.cardModeNormal,
+            binding.ivModeNormalIcon,
+            binding.tvModeNormalActiveBadge,
+            appMode == PointerAppMode.NORMAL
+        )
+        applyCardState(
+            binding.cardModeAppMouse,
+            binding.ivModeAppMouseIcon,
+            binding.tvModeAppMouseActiveBadge,
+            appMode == PointerAppMode.APP_MOUSE
+        )
+        applyCardState(
+            binding.cardModeSystemMouse,
+            binding.ivModeSystemMouseIcon,
+            binding.tvModeSystemMouseActiveBadge,
+            appMode == PointerAppMode.SYSTEM_MOUSE
+        )
+
+        binding.layoutSettingsNormal.visibility =
+            if (appMode == PointerAppMode.NORMAL) View.VISIBLE else View.GONE
+        binding.layoutSettingsAppMouse.visibility =
+            if (appMode == PointerAppMode.APP_MOUSE) View.VISIBLE else View.GONE
+        binding.layoutSettingsSystemMouse.visibility =
+            if (appMode == PointerAppMode.SYSTEM_MOUSE) View.VISIBLE else View.GONE
+
+        updateModeWarnings(appMode)
+    }
+
+    private fun updateModeWarnings(appMode: PointerAppMode = PointerModeController.appMode.value) {
+        val shizukuReady = PointerModeController.isShizukuReady()
+        val controllerOn = ControllerStateController.isControllerOn.value
+        val editMode = ControllerStateController.isEditMode.value
+        val uhidReady = ControllerStateController.isUhidHardwareReady.value && controllerOn && !editMode
+
+        binding.tvSystemMouseCardWarning.visibility =
+            if (appMode == PointerAppMode.SYSTEM_MOUSE && !uhidReady) View.VISIBLE else View.GONE
+
+        binding.layoutSystemMouseUhidWarning.visibility =
+            if (!uhidReady) View.VISIBLE else View.GONE
+        binding.tvSystemMouseUhidWarning.text = when {
+            !shizukuReady -> getString(R.string.system_mouse_uhid_warn_no_shizuku)
+            !controllerOn -> getString(R.string.system_mouse_uhid_warn_controller_off)
+            editMode -> getString(R.string.system_mouse_uhid_warn_edit_mode)
+            else -> getString(R.string.system_mouse_uhid_warn_pending)
+        }
+
+        binding.tvAppMouseShizukuWarning.visibility =
+            if (!shizukuReady) View.VISIBLE else View.GONE
+    }
+
+    private fun updateNormalShowCursorSwitch(enabled: Boolean) {
+        isUpdatingNormalShowCursorSwitch = true
+        binding.switchNormalShowCursor.isChecked = enabled
+        isUpdatingNormalShowCursorSwitch = false
+    }
+
+    private fun updateAppMouseAppearanceUi() {
         val selectedBg = ContextCompat.getColor(this, R.color.oneui_primary)
-        val unselectedBg = ContextCompat.getColor(this, R.color.oneui_mode_unselected_bg)
+        val unselectedBg = resolveThemeAttrColor(R.attr.oneUiModeUnselectedColor, R.color.oneui_mode_unselected_bg)
         val selectedText = ContextCompat.getColor(this, R.color.oneui_on_primary)
-        val unselectedText = ContextCompat.getColor(this, R.color.oneui_text_primary)
+        val unselectedText = resolveThemeAttrColor(R.attr.oneUiTextPrimary, R.color.oneui_text_primary)
 
-        val isMouse = (mode == PointerMode.MOUSE)
-        binding.cardModeMouse.setCardBackgroundColor(if (isMouse) selectedBg else unselectedBg)
-        binding.tvModeMouse.setTextColor(if (isMouse) selectedText else unselectedText)
-        binding.cardModeMouse.isSelected = isMouse
+        val style = AppMouseSettings.cursorStyle.value
+        val isCircle = (style == AppCursorStyle.CIRCLE)
+        binding.cardAppCursorArrow.setCardBackgroundColor(if (!isCircle) selectedBg else unselectedBg)
+        binding.tvAppCursorArrow.setTextColor(if (!isCircle) selectedText else unselectedText)
+        binding.cardAppCursorArrow.isSelected = !isCircle
 
-        binding.cardModeNormal.setCardBackgroundColor(if (!isMouse) selectedBg else unselectedBg)
-        binding.tvModeNormal.setTextColor(if (!isMouse) selectedText else unselectedText)
-        binding.cardModeNormal.isSelected = !isMouse
+        binding.cardAppCursorCircle.setCardBackgroundColor(if (isCircle) selectedBg else unselectedBg)
+        binding.tvAppCursorCircle.setTextColor(if (isCircle) selectedText else unselectedText)
+        binding.cardAppCursorCircle.isSelected = isCircle
+
+        val color = AppMouseSettings.cursorColor.value
+        fun applyColorChip(
+            card: com.google.android.material.card.MaterialCardView,
+            tv: android.widget.TextView,
+            target: AppCursorColor
+        ) {
+            val active = (color == target)
+            card.setCardBackgroundColor(if (active) selectedBg else unselectedBg)
+            tv.setTextColor(if (active) selectedText else unselectedText)
+            card.isSelected = active
+        }
+        applyColorChip(binding.cardAppColorWhite, binding.tvAppColorWhite, AppCursorColor.WHITE)
+        applyColorChip(binding.cardAppColorBlue, binding.tvAppColorBlue, AppCursorColor.BLUE)
+        applyColorChip(binding.cardAppColorGreen, binding.tvAppColorGreen, AppCursorColor.GREEN)
+        applyColorChip(binding.cardAppColorYellow, binding.tvAppColorYellow, AppCursorColor.YELLOW)
+
+        val sizePercent = AppMouseSettings.cursorSizePercent.value
+        val maxProgress = AppMouseSettings.MAX_CURSOR_SIZE_PERCENT - AppMouseSettings.MIN_CURSOR_SIZE_PERCENT
+        val progress = (sizePercent - AppMouseSettings.MIN_CURSOR_SIZE_PERCENT).coerceIn(0, maxProgress)
+        if (binding.seekAppCursorSize.progress != progress) {
+            binding.seekAppCursorSize.progress = progress
+        }
+        binding.tvAppCursorSizeValue.text = getString(
+            R.string.app_mouse_cursor_size_value,
+            AppMouseSettings.MIN_CURSOR_SIZE_PERCENT + progress
+        )
+    }
+
+    private fun updateShakeToStopSwitch(enabled: Boolean) {
+        isUpdatingShakeToStopSwitch = true
+        binding.switchShakeToStop.isChecked = enabled
+        isUpdatingShakeToStopSwitch = false
+    }
+
+    private fun updateThemeSelectionUi(themeMode: AppThemeMode) {
+        val selectedBg = ContextCompat.getColor(this, R.color.oneui_primary)
+        val unselectedBg = resolveThemeAttrColor(R.attr.oneUiModeUnselectedColor, R.color.oneui_mode_unselected_bg)
+        val selectedText = ContextCompat.getColor(this, R.color.oneui_on_primary)
+        val unselectedText = resolveThemeAttrColor(R.attr.oneUiTextPrimary, R.color.oneui_text_primary)
+
+        fun applyThemeChip(
+            card: com.google.android.material.card.MaterialCardView,
+            tv: android.widget.TextView,
+            target: AppThemeMode
+        ) {
+            val active = (themeMode == target)
+            card.setCardBackgroundColor(if (active) selectedBg else unselectedBg)
+            tv.setTextColor(if (active) selectedText else unselectedText)
+            card.isSelected = active
+        }
+
+        applyThemeChip(binding.cardThemeSystem, binding.tvThemeSystem, AppThemeMode.SYSTEM)
+        applyThemeChip(binding.cardThemeLight, binding.tvThemeLight, AppThemeMode.LIGHT)
+        applyThemeChip(binding.cardThemeDark, binding.tvThemeDark, AppThemeMode.DARK)
     }
 
     private fun updateClickModeSelection(clickMode: ClickMode) {
