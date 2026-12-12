@@ -12,8 +12,8 @@ jobs:
           distribution: temurin
           java-version: 17
             - name: Pastikan debug keystore dari repo ada
-        run: |
-          test -f debug.keystore || { echo "debug.keystore tidak ada di repo. Build dihentikan, tidak membuat yang baru."; exit 1; }
+              run: |
+                test -f debug.keystore || { echo "debug.keystore tidak ada di repo. Build dihentikan, tidak membuat yang baru."; exit 1; }
       - uses: actions/upload-artifact@v4
         with:
           name: debug-keystore
