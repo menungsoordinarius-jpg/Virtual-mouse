@@ -29,11 +29,18 @@ object ControllerStateController {
     private val _isRawTouchMouseActive = MutableStateFlow(false)
     val isRawTouchMouseActive: StateFlow<Boolean> = _isRawTouchMouseActive.asStateFlow()
 
+    private val _isTouchLockGrabActive = MutableStateFlow(false)
+    val isTouchLockGrabActive: StateFlow<Boolean> = _isTouchLockGrabActive.asStateFlow()
+
     private val _hasRawTouchFingerDown = MutableStateFlow(false)
     val hasRawTouchFingerDown: StateFlow<Boolean> = _hasRawTouchFingerDown.asStateFlow()
 
     private val _controllerButtonRects = MutableStateFlow<List<Rect>>(emptyList())
     val controllerButtonRects: StateFlow<List<Rect>> = _controllerButtonRects.asStateFlow()
+
+    @Volatile
+    var rawControllerTargets: List<RawControllerTarget> = emptyList()
+        private set
 
     private val _inputModeLabel = MutableStateFlow("Mati")
     val inputModeLabel: StateFlow<String> = _inputModeLabel.asStateFlow()
@@ -44,8 +51,10 @@ object ControllerStateController {
             _isUhidHardwareReady.value = false
             _isUhidMouseActive.value = false
             _isRawTouchMouseActive.value = false
+            _isTouchLockGrabActive.value = false
             _hasRawTouchFingerDown.value = false
             _controllerButtonRects.value = emptyList()
+            rawControllerTargets = emptyList()
             if (!_isEditMode.value) {
                 _inputModeLabel.value = "Mati"
             }
@@ -58,7 +67,9 @@ object ControllerStateController {
             _isUhidHardwareReady.value = false
             _isUhidMouseActive.value = false
             _isRawTouchMouseActive.value = false
+            _isTouchLockGrabActive.value = false
             _hasRawTouchFingerDown.value = false
+            rawControllerTargets = emptyList()
         } else if (!_isControllerOn.value) {
             _inputModeLabel.value = "Mati"
         }
@@ -72,6 +83,7 @@ object ControllerStateController {
             (PointerModeController.appMode.value == PointerAppMode.SYSTEM_MOUSE)
         if (!active) {
             _isRawTouchMouseActive.value = false
+            _isTouchLockGrabActive.value = false
             _hasRawTouchFingerDown.value = false
         }
     }
@@ -83,13 +95,21 @@ object ControllerStateController {
             (appMode == PointerAppMode.SYSTEM_MOUSE)
         _isUhidMouseActive.value = active
         if (!active) {
+            _isTouchLockGrabActive.value = false
             _hasRawTouchFingerDown.value = false
         }
     }
 
     fun setRawTouchMouseActive(active: Boolean) {
         _isRawTouchMouseActive.value = active
-        if (!active) {
+        if (!active && !_isTouchLockGrabActive.value) {
+            _hasRawTouchFingerDown.value = false
+        }
+    }
+
+    fun setTouchLockGrabActive(active: Boolean) {
+        _isTouchLockGrabActive.value = active
+        if (!active && !_isRawTouchMouseActive.value) {
             _hasRawTouchFingerDown.value = false
         }
     }
@@ -102,9 +122,45 @@ object ControllerStateController {
         _controllerButtonRects.value = rects.map { Rect(it) }
     }
 
+    fun setRawControllerTargets(targets: List<RawControllerTarget>) {
+        rawControllerTargets = targets
+    }
+
     fun setInputModeLabel(label: String) {
         _inputModeLabel.value = label
     }
+}
+
+sealed class RawControllerTarget {
+    abstract val id: String
+    abstract val left: Int
+    abstract val top: Int
+    abstract val right: Int
+    abstract val bottom: Int
+
+    fun contains(px: Int, py: Int): Boolean {
+        return px in left until right && py in top until bottom
+    }
+
+    class ButtonTarget(
+        override val id: String,
+        override val left: Int,
+        override val top: Int,
+        override val right: Int,
+        override val bottom: Int,
+        val config: ControllerButtonConfig,
+        val view: ControllerButtonView
+    ) : RawControllerTarget()
+
+    class JoystickTarget(
+        override val id: String,
+        override val left: Int,
+        override val top: Int,
+        override val right: Int,
+        override val bottom: Int,
+        val config: ControllerJoystickConfig,
+        val view: ControllerJoystickView
+    ) : RawControllerTarget()
 }
 
 object ControllerConfigStore {
@@ -115,6 +171,7 @@ object ControllerConfigStore {
     private const val KEY_UHID_CLICK_MODE = "uhid_click_mode"
     private const val KEY_UHID_DOUBLE_TAP_WAIT_MS = "uhid_double_tap_wait_ms"
     private const val KEY_BUTTON_SCALE_PERCENT = "button_scale_percent"
+    private const val KEY_SYSTEM_TOUCH_LOCK_ENABLED = "system_touch_lock_enabled"
 
     const val MIN_CAMERA_SENSITIVITY = 0.2f
     const val MAX_CAMERA_SENSITIVITY = 3.0f
@@ -145,6 +202,9 @@ object ControllerConfigStore {
 
     private val _buttonScalePercent = MutableStateFlow(DEFAULT_BUTTON_SCALE_PERCENT)
     val buttonScalePercent: StateFlow<Int> = _buttonScalePercent.asStateFlow()
+
+    private val _systemTouchLockEnabled = MutableStateFlow(false)
+    val systemTouchLockEnabled: StateFlow<Boolean> = _systemTouchLockEnabled.asStateFlow()
 
     @Volatile
     private var isInitialized = false
@@ -193,6 +253,8 @@ object ControllerConfigStore {
         val storedButtonScale = prefs.getInt(KEY_BUTTON_SCALE_PERCENT, DEFAULT_BUTTON_SCALE_PERCENT)
         _buttonScalePercent.value = normalizeButtonScalePercent(storedButtonScale)
 
+        _systemTouchLockEnabled.value = prefs.getBoolean(KEY_SYSTEM_TOUCH_LOCK_ENABLED, false)
+
         _buttons.value = loaded
         _joysticks.value = loadedJoysticks
         isInitialized = true
@@ -234,6 +296,16 @@ object ControllerConfigStore {
         _buttonScalePercent.value = normalized
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().putInt(KEY_BUTTON_SCALE_PERCENT, normalized).apply()
+    }
+
+    fun setSystemTouchLockEnabled(context: Context, enabled: Boolean) {
+        val prev = _systemTouchLockEnabled.value
+        _systemTouchLockEnabled.value = enabled
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean(KEY_SYSTEM_TOUCH_LOCK_ENABLED, enabled).apply()
+        if (prev != enabled) {
+            Logger.log("Controller", "Kunci sentuh (eksperimental)=${if (enabled) "ON" else "OFF"}")
+        }
     }
 
     private fun normalizeDoubleTapWaitMs(waitMs: Int): Int {

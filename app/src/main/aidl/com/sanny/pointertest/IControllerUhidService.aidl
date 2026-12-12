@@ -16,4 +16,8 @@ interface IControllerUhidService {
     void stopTouchGrabTest(String reason) = 10;
     String getTouchGrabTestStatus() = 11;
     boolean startTouchGrabStreamTest(IBinder clientToken, long durationMs, ITouchGrabEventCallback callback) = 12;
+    boolean startSystemTouchLock(IBinder clientToken, ITouchGrabEventCallback callback) = 13;
+    void sendSystemTouchLockHeartbeat() = 14;
+    void stopSystemTouchLock(String reason) = 15;
+    int[] getSystemTouchLockAbsRange() = 16;
 }

@@ -125,6 +125,17 @@ class ControllerService : Service() {
                 }
             }
         }
+
+        fun releaseTouchLockAndSafetyStop() {
+            val svc = activeInstance ?: return
+            if (svc.isServiceDestroyed) return
+            svc.dispatcher.releaseTouchLockAndInputsOnSafetyStop()
+            svc.mainHandler.post {
+                if (!svc.isServiceDestroyed) {
+                    svc.overlayManager.resetAllJoysticksVisuals()
+                }
+            }
+        }
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)

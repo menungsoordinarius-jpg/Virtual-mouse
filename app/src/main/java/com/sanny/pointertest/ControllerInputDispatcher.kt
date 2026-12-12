@@ -3,6 +3,7 @@ package com.sanny.pointertest
 import android.content.ComponentName
 import android.content.Context
 import android.content.ServiceConnection
+import android.os.Binder
 import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
@@ -14,10 +15,13 @@ import android.view.MotionEvent
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -111,6 +115,129 @@ class ControllerInputDispatcher(private val appContext: Context) {
         }
     )
 
+    private val clientBinderToken = Binder()
+    private val touchBatchLock = Any()
+    private var touchRoutingJob: Job? = null
+    private var touchLockHeartbeatJob: Job? = null
+
+    @Volatile
+    private var touchLockSessionId: Long = 0L
+
+    @Volatile
+    private var touchLockProcessorSessionId: Long = 0L
+
+    @Volatile
+    private var touchLockActiveInternal: Boolean = false
+
+    @Volatile
+    private var fallbackGeteventActiveInternal: Boolean = false
+
+    private val systemTouchLockProcessor = RawTouchGestureProcessor(
+        appContext = appContext,
+        hitTestMode = RawTouchGestureProcessor.SlotHitTestMode.DRIVE_CONTROLLER_DIRECTLY,
+        callbacks = object : RawTouchGestureProcessor.Callbacks {
+            override fun canEmitRawMouseMove(): Boolean {
+                return ControllerStateController.isControllerOn.value &&
+                    !ControllerStateController.isEditMode.value &&
+                    ControllerStateController.isUhidMouseActive.value &&
+                    ControllerStateController.isTouchLockGrabActive.value &&
+                    PointerModeController.mode.value == PointerMode.MOUSE &&
+                    PointerServiceController.isServiceRunning.value
+            }
+
+            override fun onRelativeMouseMove(dx: Float, dy: Float) {
+                sendRelativeMouseMove(dx, dy)
+            }
+
+            override fun onMoveStarted() {
+                PointerService.onRawTouchMoveStartedFromController()
+            }
+
+            override fun onMoveEnded() {
+                PointerService.onRawTouchMoveEndedFromController()
+            }
+
+            override fun onLeftClick() {
+                PointerService.triggerUhidMouseClickFromRawTouch(MotionEvent.BUTTON_PRIMARY)
+            }
+
+            override fun onRightClick() {
+                PointerService.triggerUhidMouseClickFromRawTouch(MotionEvent.BUTTON_SECONDARY)
+            }
+
+            override fun onDragStarted(button: Int) {
+                PointerService.onRawTouchDragStartedFromController(button)
+            }
+
+            override fun onDragEnded(button: Int) {
+                PointerService.onRawTouchDragEndedFromController(button)
+            }
+
+            override fun onScroll(vScroll: Float) {
+                sendMouseWheel(vScroll)
+            }
+
+            override fun onControllerButtonDown(config: ControllerButtonConfig) {
+                onButtonPressed(config)
+            }
+
+            override fun onControllerButtonUp(buttonId: String) {
+                onButtonReleased(buttonId)
+            }
+        }
+    )
+
+    private val systemTouchLockCallback = object : ITouchGrabEventCallback.Stub() {
+        override fun onTouchBatch(
+            totalRawEventsDelta: Int,
+            synFramesDelta: Int,
+            slots: IntArray?,
+            trackingIds: IntArray?,
+            posX: IntArray?,
+            posY: IntArray?,
+            fingerActions: IntArray?,
+            elapsedMs: Long
+        ) {
+            if (!touchLockActiveInternal) return
+            val procSession = touchLockProcessorSessionId
+            synchronized(touchBatchLock) {
+                if (!touchLockActiveInternal) return
+                systemTouchLockProcessor.processRawTouchBatch(
+                    sessionId = procSession,
+                    slotsArr = slots,
+                    trackingIds = trackingIds,
+                    posX = posX,
+                    posY = posY,
+                    actions = fingerActions
+                )
+            }
+        }
+
+        override fun onTestLog(message: String?) {}
+
+        override fun onTestCompleted(
+            success: Boolean,
+            releaseReason: String?,
+            errorMessage: String?,
+            screenRestored: Boolean
+        ) {
+            val wasActive = touchLockActiveInternal
+            if (wasActive) {
+                Logger.log(
+                    "TouchLock",
+                    "Kunci sentuh dilepas oleh UserService: alasan=${releaseReason ?: "-"} | pulih=$screenRestored" +
+                        if (!errorMessage.isNullOrBlank()) " | err=$errorMessage" else ""
+                )
+                scope.launch(ioDispatcher) {
+                    if (touchLockActiveInternal) {
+                        stopSystemTouchLockOnIo(callUserServiceStop = false)
+                        updateActiveInputModeLabelLocked()
+                    }
+                }
+            }
+        }
+    }
+
     private var userServiceArgs: Shizuku.UserServiceArgs? = null
     private var serviceConnection: ServiceConnection? = null
     private var bindDeferred: CompletableDeferred<IControllerUhidService?>? = null
@@ -145,7 +272,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
         }
 
         ControllerStateController.setInputModeLabel("Menyiapkan UHID...")
-        geteventDiagMonitor.start()
+        startTouchRoutingObserver()
         scope.launch(ioDispatcher) {
             val bound = bindUhidServiceWithTimeout()
             if (!isControllerActive) {
@@ -250,6 +377,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
                     syncPressedKeyboardStateLocked()
                 }
                 kbdOpened -> {
+                    fallbackGeteventActiveInternal = false
                     geteventDiagMonitor.stop()
                     ControllerStateController.setInputModeLabel("Aktif (UHID)")
                     Logger.log("Controller", "Perangkat keyboard virtual UHID aktif via Shizuku UserService.")
@@ -289,6 +417,9 @@ class ControllerInputDispatcher(private val appContext: Context) {
     }
 
     fun deactivateController() {
+        touchRoutingJob?.cancel()
+        touchRoutingJob = null
+        stopTouchLockImmediateSignals("controller_off")
         synchronized(stateLock) {
             isControllerActive = false
             useUhidMouse = false
@@ -296,12 +427,31 @@ class ControllerInputDispatcher(private val appContext: Context) {
             resetMouseMotionStateLocked()
         }
         ControllerStateController.setUhidMouseActive(false)
+        fallbackGeteventActiveInternal = false
         geteventDiagMonitor.requestStopSignal()
         releaseAllPressed()
         scope.launch(ioDispatcher) {
+            stopSystemTouchLockOnIo(callUserServiceStop = true, reason = "controller_off")
             geteventDiagMonitor.stop()
             unbindUhidServiceInternal()
         }
+    }
+
+    fun releaseTouchLockAndInputsOnSafetyStop() {
+        stopTouchLockImmediateSignals("shake_stop")
+        val service = uhidService
+        if (service != null) {
+            Thread({
+                try {
+                    service.stopSystemTouchLock("shake_stop")
+                } catch (_: Throwable) {}
+            }, "TouchLockShakeRelease").apply {
+                isDaemon = true
+                start()
+            }
+        }
+        releaseAllPressed()
+        updateActiveInputModeLabelLocked()
     }
 
     fun destroy() {
@@ -309,6 +459,153 @@ class ControllerInputDispatcher(private val appContext: Context) {
         geteventDiagMonitor.stop()
         scope.cancel()
         inputExecutor.shutdown()
+    }
+
+    private fun stopTouchLockImmediateSignals(@Suppress("UNUSED_PARAMETER") reason: String) {
+        touchLockSessionId++
+        touchLockActiveInternal = false
+        touchLockHeartbeatJob?.cancel()
+        touchLockHeartbeatJob = null
+        ControllerStateController.setTouchLockGrabActive(false)
+        systemTouchLockProcessor.bumpSessionId()
+        systemTouchLockProcessor.stopSession()
+    }
+
+    private fun startTouchRoutingObserver() {
+        touchRoutingJob?.cancel()
+        touchRoutingJob = scope.launch(ioDispatcher) {
+            combine(
+                ControllerStateController.isUhidMouseActive,
+                ControllerStateController.isControllerOn,
+                ControllerStateController.isEditMode,
+                PointerModeController.appMode,
+                PointerServiceController.isServiceRunning,
+                ControllerConfigStore.systemTouchLockEnabled
+            ) { values ->
+                val uhidActive = values[0] as Boolean
+                val controllerOn = values[1] as Boolean
+                val editMode = values[2] as Boolean
+                val appMode = values[3] as PointerAppMode
+                val pointerRunning = values[4] as Boolean
+                val lockSettingOn = values[5] as Boolean
+                Triple(
+                    controllerOn && !editMode && appMode == PointerAppMode.SYSTEM_MOUSE && uhidActive,
+                    pointerRunning,
+                    lockSettingOn
+                )
+            }.collect { (systemUhidEligible, pointerRunning, lockSettingOn) ->
+                if (!isControllerActive || !useUhidMouse || !systemUhidEligible) {
+                    if (touchLockActiveInternal) {
+                        stopSystemTouchLockOnIo(callUserServiceStop = true, reason = "routing_inactive")
+                    }
+                    if (fallbackGeteventActiveInternal) {
+                        fallbackGeteventActiveInternal = false
+                        geteventDiagMonitor.stop()
+                    }
+                    updateActiveInputModeLabelLocked()
+                    return@collect
+                }
+
+                val service = uhidService
+                val wantTouchLock = lockSettingOn && pointerRunning && (service != null) && !useHidShellMouse
+                if (wantTouchLock) {
+                    if (fallbackGeteventActiveInternal) {
+                        fallbackGeteventActiveInternal = false
+                        geteventDiagMonitor.stop()
+                    }
+                    if (!touchLockActiveInternal) {
+                        val started = startSystemTouchLockOnIo(service!!)
+                        if (!started && isControllerActive && !fallbackGeteventActiveInternal) {
+                            fallbackGeteventActiveInternal = true
+                            geteventDiagMonitor.start()
+                        }
+                    }
+                    updateActiveInputModeLabelLocked()
+                } else {
+                    if (touchLockActiveInternal) {
+                        val stopReason = when {
+                            !lockSettingOn -> "toggle_off"
+                            !pointerRunning -> "pointer_stopped"
+                            else -> "uhid_unavailable"
+                        }
+                        stopSystemTouchLockOnIo(callUserServiceStop = true, reason = stopReason)
+                    }
+                    val wantFallbackGetevent = !lockSettingOn
+                    if (wantFallbackGetevent && !fallbackGeteventActiveInternal) {
+                        fallbackGeteventActiveInternal = true
+                        geteventDiagMonitor.start()
+                    } else if (!wantFallbackGetevent && fallbackGeteventActiveInternal) {
+                        fallbackGeteventActiveInternal = false
+                        geteventDiagMonitor.stop()
+                    }
+                    updateActiveInputModeLabelLocked()
+                }
+            }
+        }
+    }
+
+    private fun startSystemTouchLockOnIo(service: IControllerUhidService): Boolean {
+        val localSessionId = ++touchLockSessionId
+        val started = try {
+            service.startSystemTouchLock(clientBinderToken, systemTouchLockCallback)
+        } catch (t: Throwable) {
+            Logger.log("TouchLock", "Gagal startSystemTouchLock: ${t.message}")
+            false
+        }
+        if (!started || !isControllerActive || localSessionId != touchLockSessionId) {
+            if (started) {
+                try {
+                    service.stopSystemTouchLock("cancelled_during_start")
+                } catch (_: Throwable) {}
+            }
+            val err = readLastErrorSafe(service, "Gagal mengaktifkan kunci sentuh EVIOCGRAB")
+            Logger.log("TouchLock", "Kunci sentuh gagal diaktifkan ($err); memakai jalur getevent standar.")
+            return false
+        }
+
+        val absRange = try {
+            service.systemTouchLockAbsRange
+        } catch (_: Throwable) {
+            null
+        }
+        touchLockProcessorSessionId = systemTouchLockProcessor.startSession()
+        systemTouchLockProcessor.setRawRangeArray(absRange)
+        touchLockActiveInternal = true
+        ControllerStateController.setTouchLockGrabActive(true)
+
+        touchLockHeartbeatJob?.cancel()
+        touchLockHeartbeatJob = scope.launch(ioDispatcher) {
+            while (isActive && touchLockActiveInternal && localSessionId == touchLockSessionId) {
+                try {
+                    uhidService?.sendSystemTouchLockHeartbeat()
+                } catch (_: Throwable) {
+                    break
+                }
+                delay(800L)
+            }
+        }
+
+        Logger.log(
+            "TouchLock",
+            "Kunci sentuh sistem AKTIF (JNI EVIOCGRAB, tanpa TouchZone) | ${systemTouchLockProcessor.getRawRangeSummary()}"
+        )
+        return true
+    }
+
+    private fun stopSystemTouchLockOnIo(
+        callUserServiceStop: Boolean,
+        reason: String = "stopped"
+    ) {
+        val wasActive = touchLockActiveInternal
+        stopTouchLockImmediateSignals(reason)
+        if (callUserServiceStop) {
+            try {
+                uhidService?.stopSystemTouchLock(reason)
+            } catch (_: Throwable) {}
+        }
+        if (wasActive) {
+            Logger.log("TouchLock", "Kunci sentuh sistem DILEPAS ($reason)")
+        }
     }
 
     fun onButtonPressed(button: ControllerButtonConfig) {
@@ -671,7 +968,10 @@ class ControllerInputDispatcher(private val appContext: Context) {
 
     private fun updateActiveInputModeLabelLocked() {
         if (!isControllerActive) return
+        val touchLocked = ControllerStateController.isTouchLockGrabActive.value
         val label = when {
+            useUhid && useUhidMouse && touchLocked -> "Aktif (UHID + Kunci Sentuh)"
+            useUhidMouse && touchLocked -> "Aktif (Mouse + Kunci Sentuh)"
             useUhid && useHidShellMouse -> "Aktif (UHID + HID Shell)"
             useUhid && useUhidMouse -> "Aktif (UHID + Mouse)"
             useUhid -> "Aktif (UHID)"
@@ -1037,6 +1337,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
                 if (!deferred.isCompleted) {
                     deferred.complete(null)
                 }
+                stopTouchLockImmediateSignals("user_service_disconnected")
                 val hadAnyUhid = useUhid || useUhidMouse
                 synchronized(stateLock) {
                     useUhid = false
@@ -1161,6 +1462,8 @@ class ControllerInputDispatcher(private val appContext: Context) {
     }
 
     private fun unbindUhidServiceInternal() {
+        stopTouchLockImmediateSignals("unbind_uhid")
+        fallbackGeteventActiveInternal = false
         geteventDiagMonitor.stop()
         hidShellFallback.stop()
         val service = uhidService
@@ -1173,6 +1476,9 @@ class ControllerInputDispatcher(private val appContext: Context) {
         }
         ControllerStateController.setUhidMouseActive(false)
         if (service != null) {
+            try {
+                service.stopSystemTouchLock("unbind_uhid")
+            } catch (_: Throwable) {}
             try {
                 service.closeKeyboard()
             } catch (_: Throwable) {}

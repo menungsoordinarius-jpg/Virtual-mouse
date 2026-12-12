@@ -170,4 +170,5 @@ object TouchGrabNative {
         outValues: IntArray,
         maxEvents: Int
     ): Int
+    external fun nativeGetAbsAxisRange(fd: Int, absCode: Int, outMinMax: IntArray): Int
 }

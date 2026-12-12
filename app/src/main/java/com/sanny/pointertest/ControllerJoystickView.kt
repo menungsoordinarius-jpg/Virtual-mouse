@@ -48,7 +48,9 @@ class ControllerJoystickView(
     private val density = resources.displayMetrics.density
     private val touchSlopPx = 8f * density
 
+    private val trackingLock = Any()
     private var activePointerId: Int = MotionEvent.INVALID_POINTER_ID
+    private var externalActive: Boolean = false
     private var spawnCenterX: Float = 0f
     private var spawnCenterY: Float = 0f
     private var knobOffsetX: Float = 0f
@@ -112,18 +114,97 @@ class ControllerJoystickView(
     }
 
     fun resetState() {
-        val hadDirection = currentDirection != JoystickDirection.NONE
-        activePointerId = MotionEvent.INVALID_POINTER_ID
-        knobOffsetX = 0f
-        knobOffsetY = 0f
-        currentSector = -1
-        currentDirection = JoystickDirection.NONE
-        hasReachedEdgeThisTouch = false
-        isEdgeLocked = false
-        if (hadDirection) {
+        var dirChangedToNone = false
+        synchronized(trackingLock) {
+            dirChangedToNone = currentDirection != JoystickDirection.NONE
+            activePointerId = MotionEvent.INVALID_POINTER_ID
+            externalActive = false
+            knobOffsetX = 0f
+            knobOffsetY = 0f
+            currentSector = -1
+            currentDirection = JoystickDirection.NONE
+            hasReachedEdgeThisTouch = false
+            isEdgeLocked = false
+        }
+        if (dirChangedToNone) {
             onDirectionChanged?.invoke(config.id, JoystickDirection.NONE)
         }
-        invalidate()
+        postInvalidate()
+    }
+
+    fun onExternalTouchDown(
+        screenX: Float,
+        screenY: Float,
+        winLeft: Int,
+        winTop: Int,
+        winW: Int,
+        winH: Int
+    ) {
+        if (isEditMode) return
+        val cfg = config
+        var newDirNotify: JoystickDirection? = null
+        synchronized(trackingLock) {
+            if (externalActive || activePointerId != MotionEvent.INVALID_POINTER_ID) return
+            externalActive = true
+            isEdgeLocked = false
+            hasReachedEdgeThisTouch = false
+            val viewW = if (winW > 0) winW.toFloat() else width.toFloat().coerceAtLeast(1f)
+            val viewH = if (winH > 0) winH.toFloat() else height.toFloat().coerceAtLeast(1f)
+            val tx = screenX - winLeft.toFloat()
+            val ty = screenY - winTop.toFloat()
+            if (cfg.mode == ControllerJoystickMode.FLOATING) {
+                spawnCenterX = tx
+                spawnCenterY = ty
+            } else {
+                spawnCenterX = viewW / 2f
+                spawnCenterY = viewH / 2f
+            }
+            newDirNotify = updateTrackingLocked(tx, ty, viewW, viewH, cfg)
+        }
+        if (newDirNotify != null) {
+            onDirectionChanged?.invoke(cfg.id, newDirNotify!!)
+        }
+        postInvalidate()
+    }
+
+    fun onExternalTouchMove(
+        screenX: Float,
+        screenY: Float,
+        winLeft: Int,
+        winTop: Int,
+        winW: Int,
+        winH: Int
+    ) {
+        if (isEditMode) return
+        val cfg = config
+        var newDirNotify: JoystickDirection? = null
+        synchronized(trackingLock) {
+            if (!externalActive) return
+            val viewW = if (winW > 0) winW.toFloat() else width.toFloat().coerceAtLeast(1f)
+            val viewH = if (winH > 0) winH.toFloat() else height.toFloat().coerceAtLeast(1f)
+            val tx = screenX - winLeft.toFloat()
+            val ty = screenY - winTop.toFloat()
+            newDirNotify = updateTrackingLocked(tx, ty, viewW, viewH, cfg)
+        }
+        if (newDirNotify != null) {
+            onDirectionChanged?.invoke(cfg.id, newDirNotify!!)
+        }
+        postInvalidate()
+    }
+
+    fun onExternalTouchUp(isCancel: Boolean, winW: Int, winH: Int) {
+        val cfg = config
+        var newDirNotify: JoystickDirection? = null
+        synchronized(trackingLock) {
+            if (!externalActive) return
+            val viewW = if (winW > 0) winW.toFloat() else width.toFloat().coerceAtLeast(1f)
+            val viewH = if (winH > 0) winH.toFloat() else height.toFloat().coerceAtLeast(1f)
+            newDirNotify = finishTrackingLocked(isCancel, viewW, viewH, cfg)
+        }
+        if (newDirNotify != null) {
+            onDirectionChanged?.invoke(cfg.id, newDirNotify!!)
+        }
+        postInvalidate()
     }
 
     override fun onDetachedFromWindow() {
@@ -252,21 +333,39 @@ class ControllerJoystickView(
         return true
     }
 
-    private fun joystickRadiusPx(): Float {
-        return if (config.mode == ControllerJoystickMode.FIXED && width > 0 && height > 0) {
-            (min(width, height) / 2f - 4f * density).coerceAtLeast(16f)
+    private fun joystickRadiusPx(viewW: Float = width.toFloat(), viewH: Float = height.toFloat(), cfg: ControllerJoystickConfig = config): Float {
+        return if (cfg.mode == ControllerJoystickMode.FIXED && viewW > 0f && viewH > 0f) {
+            (min(viewW, viewH) / 2f - 4f * density).coerceAtLeast(16f)
         } else {
-            ((config.sizeDp * density) / 2f).coerceAtLeast(16f)
+            ((cfg.sizeDp * density) / 2f).coerceAtLeast(16f)
         }
     }
 
     private fun updateTracking(tx: Float, ty: Float) {
-        val cx = if (config.mode == ControllerJoystickMode.FIXED) width / 2f else spawnCenterX
-        val cy = if (config.mode == ControllerJoystickMode.FIXED) height / 2f else spawnCenterY
+        val cfg = config
+        var newDirNotify: JoystickDirection? = null
+        synchronized(trackingLock) {
+            newDirNotify = updateTrackingLocked(tx, ty, width.toFloat(), height.toFloat(), cfg)
+        }
+        if (newDirNotify != null) {
+            onDirectionChanged?.invoke(cfg.id, newDirNotify!!)
+        }
+        invalidate()
+    }
+
+    private fun updateTrackingLocked(
+        tx: Float,
+        ty: Float,
+        viewW: Float,
+        viewH: Float,
+        cfg: ControllerJoystickConfig
+    ): JoystickDirection? {
+        val cx = if (cfg.mode == ControllerJoystickMode.FIXED) viewW / 2f else spawnCenterX
+        val cy = if (cfg.mode == ControllerJoystickMode.FIXED) viewH / 2f else spawnCenterY
         val dx = tx - cx
         val dy = ty - cy
         val dist = hypot(dx.toDouble(), dy.toDouble()).toFloat()
-        val radiusPx = joystickRadiusPx()
+        val radiusPx = joystickRadiusPx(viewW, viewH, cfg)
         val normMag = dist / radiusPx
 
         if (dist > 0.001f) {
@@ -278,7 +377,7 @@ class ControllerJoystickView(
             knobOffsetY = 0f
         }
 
-        if (config.edgeLockEnabled) {
+        if (cfg.edgeLockEnabled) {
             if (normMag >= EDGE_LOCK_ENTER_NORM) {
                 hasReachedEdgeThisTouch = true
             } else if (normMag < EDGE_LOCK_CANCEL_NORM) {
@@ -288,7 +387,7 @@ class ControllerJoystickView(
             hasReachedEdgeThisTouch = false
         }
 
-        val deadzoneFrac = config.deadzonePercent.coerceIn(
+        val deadzoneFrac = cfg.deadzonePercent.coerceIn(
             ControllerJoystickConfig.MIN_DEADZONE_PERCENT,
             ControllerJoystickConfig.MAX_DEADZONE_PERCENT
         ) / 100f
@@ -309,11 +408,12 @@ class ControllerJoystickView(
             newDirection = JoystickDirection.fromSector(sector)
         }
 
-        if (newDirection != currentDirection) {
+        return if (newDirection != currentDirection) {
             currentDirection = newDirection
-            onDirectionChanged?.invoke(config.id, newDirection)
+            newDirection
+        } else {
+            null
         }
-        invalidate()
     }
 
     private fun computeSectorWithHysteresis(angleDeg: Double, prevSector: Int): Int {
@@ -329,9 +429,27 @@ class ControllerJoystickView(
     }
 
     private fun finishTracking(isCancel: Boolean) {
+        val cfg = config
+        var newDirNotify: JoystickDirection? = null
+        synchronized(trackingLock) {
+            newDirNotify = finishTrackingLocked(isCancel, width.toFloat(), height.toFloat(), cfg)
+        }
+        if (newDirNotify != null) {
+            onDirectionChanged?.invoke(cfg.id, newDirNotify!!)
+        }
+        invalidate()
+    }
+
+    private fun finishTrackingLocked(
+        isCancel: Boolean,
+        viewW: Float,
+        viewH: Float,
+        cfg: ControllerJoystickConfig
+    ): JoystickDirection? {
         activePointerId = MotionEvent.INVALID_POINTER_ID
+        externalActive = false
         if (!isCancel &&
-            config.edgeLockEnabled &&
+            cfg.edgeLockEnabled &&
             hasReachedEdgeThisTouch &&
             currentDirection != JoystickDirection.NONE
         ) {
@@ -339,11 +457,10 @@ class ControllerJoystickView(
             hasReachedEdgeThisTouch = false
             val lockedSector = currentSector.coerceIn(0, 7)
             val rad = Math.toRadians(lockedSector * 45.0)
-            val radiusPx = joystickRadiusPx()
+            val radiusPx = joystickRadiusPx(viewW, viewH, cfg)
             knobOffsetX = (sin(rad) * radiusPx).toFloat()
             knobOffsetY = (-cos(rad) * radiusPx).toFloat()
-            invalidate()
-            return
+            return null
         }
 
         isEdgeLocked = false
@@ -353,9 +470,9 @@ class ControllerJoystickView(
         currentSector = -1
         if (currentDirection != JoystickDirection.NONE) {
             currentDirection = JoystickDirection.NONE
-            onDirectionChanged?.invoke(config.id, JoystickDirection.NONE)
+            return JoystickDirection.NONE
         }
-        invalidate()
+        return null
     }
 
     private fun handleEditTouch(event: MotionEvent): Boolean {
@@ -430,7 +547,9 @@ class ControllerJoystickView(
         val cx = w / 2f
         val cy = h / 2f
         val radius = (min(w, h) / 2f - 4f * density).coerceAtLeast(12f)
-        val isActive = activePointerId != MotionEvent.INVALID_POINTER_ID || isEdgeLocked
+        val isActive = synchronized(trackingLock) {
+            activePointerId != MotionEvent.INVALID_POINTER_ID || externalActive || isEdgeLocked
+        }
         val effectiveAlpha = if (isEditMode) {
             (0.45f + userAlpha * 0.55f).coerceIn(0.45f, 1f)
         } else if (isActive) {
@@ -470,8 +589,15 @@ class ControllerJoystickView(
             return
         }
 
-        val isActive = activePointerId != MotionEvent.INVALID_POINTER_ID || isEdgeLocked
-        if (!isActive) {
+        val snapIsActive: Boolean
+        val snapSpawnX: Float
+        val snapSpawnY: Float
+        synchronized(trackingLock) {
+            snapIsActive = activePointerId != MotionEvent.INVALID_POINTER_ID || externalActive || isEdgeLocked
+            snapSpawnX = spawnCenterX
+            snapSpawnY = spawnCenterY
+        }
+        if (!snapIsActive) {
             baseFillPaint.color = Color.argb((userAlpha * 24).toInt().coerceIn(6, 40), 28, 30, 38)
             canvas.drawRoundRect(areaRectF, cornerR, cornerR, baseFillPaint)
 
@@ -485,7 +611,7 @@ class ControllerJoystickView(
         } else {
             val radius = ((config.sizeDp * density) / 2f).coerceAtLeast(16f)
             val activeAlpha = (userAlpha + 0.2f).coerceIn(0.35f, 1f)
-            drawJoystickCircle(canvas, spawnCenterX, spawnCenterY, radius, activeAlpha)
+            drawJoystickCircle(canvas, snapSpawnX, snapSpawnY, radius, activeAlpha)
         }
     }
 
@@ -496,8 +622,21 @@ class ControllerJoystickView(
         radius: Float,
         alphaFactor: Float
     ) {
-        val isActive = activePointerId != MotionEvent.INVALID_POINTER_ID || isEdgeLocked
-        val isEdgeFeedback = config.edgeLockEnabled && (isEdgeLocked || hasReachedEdgeThisTouch)
+        val isActive: Boolean
+        val snapEdgeLocked: Boolean
+        val snapReachedEdge: Boolean
+        val snapDir: JoystickDirection
+        val snapKnobX: Float
+        val snapKnobY: Float
+        synchronized(trackingLock) {
+            isActive = activePointerId != MotionEvent.INVALID_POINTER_ID || externalActive || isEdgeLocked
+            snapEdgeLocked = isEdgeLocked
+            snapReachedEdge = hasReachedEdgeThisTouch
+            snapDir = currentDirection
+            snapKnobX = knobOffsetX
+            snapKnobY = knobOffsetY
+        }
+        val isEdgeFeedback = config.edgeLockEnabled && (snapEdgeLocked || snapReachedEdge)
 
         baseFillPaint.color = Color.argb((alphaFactor * 145).toInt().coerceIn(24, 195), 24, 26, 34)
         canvas.drawCircle(cx, cy, radius, baseFillPaint)
@@ -539,15 +678,15 @@ class ControllerJoystickView(
             canvas.drawText(letter, x, y + textCenterAdjust, textPaint)
         }
 
-        val activeKeys = currentDirection.toKeyCodes()
+        val activeKeys = snapDir.toKeyCodes()
         drawDirLabel("W", cx, cy - labelOffset, android.view.KeyEvent.KEYCODE_W in activeKeys)
         drawDirLabel("S", cx, cy + labelOffset, android.view.KeyEvent.KEYCODE_S in activeKeys)
         drawDirLabel("A", cx - labelOffset, cy, android.view.KeyEvent.KEYCODE_A in activeKeys)
         drawDirLabel("D", cx + labelOffset, cy, android.view.KeyEvent.KEYCODE_D in activeKeys)
 
         val knobRadius = (radius * 0.36f).coerceIn(10f * density, 34f * density)
-        val kx = cx + knobOffsetX
-        val ky = cy + knobOffsetY
+        val kx = cx + snapKnobX
+        val ky = cy + snapKnobY
 
         knobFillPaint.color = when {
             isEdgeFeedback -> Color.argb((alphaFactor * 235).toInt().coerceIn(90, 245), 56, 189, 248)
@@ -563,11 +702,11 @@ class ControllerJoystickView(
         }
         canvas.drawCircle(kx, ky, knobRadius, knobStrokePaint)
 
-        if (isActive && currentDirection != JoystickDirection.NONE) {
-            val badgeText = if (isEdgeLocked) {
-                "${currentDirection.shortLabel()} • TAHAN"
+        if (isActive && snapDir != JoystickDirection.NONE) {
+            val badgeText = if (snapEdgeLocked) {
+                "${snapDir.shortLabel()} • TAHAN"
             } else {
-                currentDirection.shortLabel()
+                snapDir.shortLabel()
             }
             textPaint.textSize = (knobRadius * 0.42f).coerceIn(8f * density, 12f * density)
             textPaint.color = Color.WHITE

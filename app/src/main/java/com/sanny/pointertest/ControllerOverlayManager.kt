@@ -98,9 +98,13 @@ class ControllerOverlayManager(
         removeAllJoystickViews()
         dispatcher.releaseAllJoystickKeys()
         ControllerStateController.setControllerButtonRects(emptyList())
+        ControllerStateController.setRawControllerTargets(emptyList())
     }
 
     fun resetAllJoysticksVisuals() {
+        for (attached in attachedButtons.values) {
+            attached.view.forceReleaseVisual()
+        }
         for (attached in attachedJoysticks.values) {
             attached.view.resetState()
         }
@@ -375,18 +379,51 @@ class ControllerOverlayManager(
     private fun publishButtonRects() {
         if (!isShown || isEditMode) {
             ControllerStateController.setControllerButtonRects(emptyList())
+            ControllerStateController.setRawControllerTargets(emptyList())
             return
         }
         val rects = ArrayList<Rect>(attachedButtons.size + attachedJoysticks.size)
+        val targets = ArrayList<RawControllerTarget>(attachedButtons.size + attachedJoysticks.size)
         for (attached in attachedButtons.values) {
             val lp = attached.lp
-            rects.add(Rect(lp.x, lp.y, lp.x + lp.width, lp.y + lp.height))
+            val left = lp.x
+            val top = lp.y
+            val right = left + lp.width
+            val bottom = top + lp.height
+            rects.add(Rect(left, top, right, bottom))
+            targets.add(
+                RawControllerTarget.ButtonTarget(
+                    id = attached.view.config.id,
+                    left = left,
+                    top = top,
+                    right = right,
+                    bottom = bottom,
+                    config = attached.view.config,
+                    view = attached.view
+                )
+            )
         }
         for (attached in attachedJoysticks.values) {
             val lp = attached.lp
-            rects.add(Rect(lp.x, lp.y, lp.x + lp.width, lp.y + lp.height))
+            val left = lp.x
+            val top = lp.y
+            val right = left + lp.width
+            val bottom = top + lp.height
+            rects.add(Rect(left, top, right, bottom))
+            targets.add(
+                RawControllerTarget.JoystickTarget(
+                    id = attached.view.config.id,
+                    left = left,
+                    top = top,
+                    right = right,
+                    bottom = bottom,
+                    config = attached.view.config,
+                    view = attached.view
+                )
+            )
         }
         ControllerStateController.setControllerButtonRects(rects)
+        ControllerStateController.setRawControllerTargets(targets)
     }
 
     private fun createButtonView(

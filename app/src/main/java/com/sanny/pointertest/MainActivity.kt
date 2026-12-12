@@ -46,6 +46,7 @@ class MainActivity : AppCompatActivity() {
     private var isUpdatingHoverRealtimeSwitch = false
     private var isUpdatingNormalShowCursorSwitch = false
     private var isUpdatingShakeToStopSwitch = false
+    private var isUpdatingSystemTouchLockSwitch = false
 
     private val overlayPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -160,6 +161,7 @@ class MainActivity : AppCompatActivity() {
         updateButtonScaleUi(ControllerConfigStore.buttonScalePercent.value)
         updateUhidClickModeUi(ControllerConfigStore.uhidClickMode.value)
         updateUhidDoubleTapWaitUi(ControllerConfigStore.uhidDoubleTapWaitMs.value)
+        updateSystemTouchLockSwitch(ControllerConfigStore.systemTouchLockEnabled.value)
         updateShakeToStopSwitch(GeneralAppSettings.shakeToStopEnabled.value)
         updateThemeSelectionUi(GeneralAppSettings.themeMode.value)
     }
@@ -505,6 +507,12 @@ class MainActivity : AppCompatActivity() {
 
             override fun onStopTrackingTouch(seekBar: SeekBar?) {}
         })
+
+        updateSystemTouchLockSwitch(ControllerConfigStore.systemTouchLockEnabled.value)
+        binding.switchSystemTouchLock.setOnCheckedChangeListener { _, isChecked ->
+            if (isUpdatingSystemTouchLockSwitch) return@setOnCheckedChangeListener
+            ControllerConfigStore.setSystemTouchLockEnabled(this, isChecked)
+        }
     }
 
     private fun startControllerAction(target: PendingStartTarget) {
@@ -734,6 +742,12 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             ControllerConfigStore.uhidDoubleTapWaitMs.collect { waitMs ->
                 updateUhidDoubleTapWaitUi(waitMs)
+            }
+        }
+
+        lifecycleScope.launch {
+            ControllerConfigStore.systemTouchLockEnabled.collect { enabled ->
+                updateSystemTouchLockSwitch(enabled)
             }
         }
     }
@@ -1017,6 +1031,12 @@ class MainActivity : AppCompatActivity() {
         isUpdatingHoverRealtimeSwitch = true
         binding.switchHoverRealtime.isChecked = enabled
         isUpdatingHoverRealtimeSwitch = false
+    }
+
+    private fun updateSystemTouchLockSwitch(enabled: Boolean) {
+        isUpdatingSystemTouchLockSwitch = true
+        binding.switchSystemTouchLock.isChecked = enabled
+        isUpdatingSystemTouchLockSwitch = false
     }
 
     private fun updateBackendStatusDisplay(backend: InputBackend?) {

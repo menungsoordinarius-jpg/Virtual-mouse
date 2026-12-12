@@ -262,3 +262,32 @@ Java_com_sanny_pointertest_TouchGrabNative_nativePollAndReadRawEvents(
 
     return totalRead;
 }
+
+JNIEXPORT jint JNICALL
+Java_com_sanny_pointertest_TouchGrabNative_nativeGetAbsAxisRange(
+        JNIEnv *env,
+        jobject thiz,
+        jint fd,
+        jint absCode,
+        jintArray outMinMax) {
+    (void) thiz;
+    if (fd < 0) {
+        return -EBADF;
+    }
+    if (absCode < 0 || absCode > ABS_MAX || outMinMax == NULL) {
+        return -EINVAL;
+    }
+    if ((*env)->GetArrayLength(env, outMinMax) < 2) {
+        return -EINVAL;
+    }
+    struct input_absinfo absInfo;
+    memset(&absInfo, 0, sizeof(absInfo));
+    int rc = ioctl((int) fd, EVIOCGABS((unsigned int) absCode), &absInfo);
+    if (rc < 0) {
+        int savedErrno = errno;
+        return (savedErrno > 0) ? -savedErrno : -EIO;
+    }
+    jint buf[2] = {(jint) absInfo.minimum, (jint) absInfo.maximum};
+    (*env)->SetIntArrayRegion(env, outMinMax, 0, 2, buf);
+    return 0;
+}

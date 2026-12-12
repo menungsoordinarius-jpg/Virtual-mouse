@@ -1420,6 +1420,53 @@
                             android:max="28"
                             android:minHeight="48dp"
                             android:tag="camera_sensitivity_seekbar" />
+
+                        <View
+                            android:layout_width="match_parent"
+                            android:layout_height="1dp"
+                            android:layout_marginStart="16dp"
+                            android:layout_marginTop="8dp"
+                            android:layout_marginBottom="4dp"
+                            android:background="?attr/oneUiDividerColor" />
+
+                        <com.google.android.material.materialswitch.MaterialSwitch
+                            android:id="@+id/switchSystemTouchLock"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:minHeight="48dp"
+                            android:tag="system_touch_lock_switch"
+                            android:text="@string/system_mouse_touch_lock"
+                            android:textColor="?attr/oneUiTextPrimary"
+                            android:textSize="14sp" />
+
+                        <TextView
+                            android:id="@+id/tvSystemTouchLockHelper"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:paddingBottom="10dp"
+                            android:text="@string/system_mouse_touch_lock_helper"
+                            android:textColor="?attr/oneUiTextSecondary"
+                            android:textSize="12sp" />
+
+                        <LinearLayout
+                            android:id="@+id/layoutSystemTouchLockWarning"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:background="@drawable/bg_status_badge_warn"
+                            android:orientation="vertical"
+                            android:padding="12dp"
+                            android:tag="system_touch_lock_warning_box">
+
+                            <TextView
+                                android:id="@+id/tvSystemTouchLockWarning"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:tag="system_touch_lock_warning"
+                                android:text="@string/system_mouse_touch_lock_warning"
+                                android:textColor="@color/oneui_chip_warn_text"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
                     </LinearLayout>
                 </FrameLayout>
             </com.google.android.material.card.MaterialCardView>

@@ -42,6 +42,8 @@ class ControllerButtonView(
     private val touchSlopPx = 8f * resources.displayMetrics.density
 
     private var isPlayPressed = false
+    @Volatile
+    private var externalPressed = false
     private var editDownRawX = 0f
     private var editDownRawY = 0f
     private var editLastRawX = 0f
@@ -84,12 +86,25 @@ class ControllerButtonView(
             ControllerConfigStore.MAX_BUTTON_SCALE_PERCENT
         )
         if (idChanged || editMode) {
+            externalPressed = false
             isPlayPressed = false
         }
         applyVisualState()
     }
 
+    fun setExternalPressed(pressed: Boolean) {
+        externalPressed = pressed
+        post {
+            val target = !isEditMode && externalPressed
+            if (isPlayPressed != target) {
+                isPlayPressed = target
+                applyVisualState()
+            }
+        }
+    }
+
     fun forceReleaseVisual() {
+        externalPressed = false
         if (isPlayPressed) {
             isPlayPressed = false
             applyVisualState()

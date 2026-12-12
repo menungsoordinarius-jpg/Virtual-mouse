@@ -23,6 +23,8 @@ import java.lang.reflect.Method
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -187,6 +189,25 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
     private var tgErrorMessage: String = ""
     private var tgLogSeq: Long = 0L
     private val tgLogs = ArrayList<Pair<Long, String>>()
+
+    // State Kunci Sentuh Sistem Android (Tahap B1, JNI EVIOCGRAB 0x40044590)
+    private val sysTouchLockLifecycleLock = Any()
+
+    @Volatile
+    private var sysTouchLockSessionId: Long = 0L
+
+    @Volatile
+    private var sysTouchLockStopFlag: AtomicBoolean? = null
+
+    private var sysTouchLockWorkerThread: Thread? = null
+    private var sysTouchLockDeathToken: IBinder? = null
+    private var sysTouchLockDeathRecipient: IBinder.DeathRecipient? = null
+
+    @Volatile
+    private var lastSysTouchLockHeartbeatElapsedMs: Long = 0L
+
+    @Volatile
+    private var sysAbsRange: IntArray = intArrayOf(0, 0, 0, 0)
 
     override fun openKeyboard(): Boolean {
         synchronized(keyboardLock) {
@@ -382,6 +403,7 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
         callback: ITouchGrabEventCallback?
     ): Boolean {
         val safeDurationMs = durationMs.coerceIn(1000L, 15_000L)
+        stopSystemTouchLockInternal("devtools_test")
         stopTouchGrabTestInternal("restart_tes_baru")
 
         val stopFlag = AtomicBoolean(false)
@@ -509,7 +531,94 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
         }
     }
 
+    override fun startSystemTouchLock(
+        clientToken: IBinder?,
+        callback: ITouchGrabEventCallback?
+    ): Boolean {
+        if (callback == null) {
+            lastErrorMessage = "Callback kunci sentuh sistem null"
+            return false
+        }
+        stopTouchGrabTestInternal("diganti_kunci_sentuh_sistem")
+        stopSystemTouchLockInternal("restart_kunci_sentuh")
+
+        if (!TouchGrabNative.ensureLoaded(serviceContext)) {
+            lastErrorMessage = "JNI libtouchgrab.so gagal dimuat: ${TouchGrabNative.loadDetail}"
+            return false
+        }
+
+        val stopFlag = AtomicBoolean(false)
+        val sessionId: Long
+        synchronized(sysTouchLockLifecycleLock) {
+            sessionId = ++sysTouchLockSessionId
+            sysTouchLockStopFlag = stopFlag
+        }
+
+        if (clientToken != null) {
+            val dr = IBinder.DeathRecipient {
+                stopSystemTouchLockInternal("client_binder_died")
+            }
+            try {
+                clientToken.linkToDeath(dr, 0)
+                synchronized(sysTouchLockLifecycleLock) {
+                    if (sessionId == sysTouchLockSessionId) {
+                        sysTouchLockDeathToken = clientToken
+                        sysTouchLockDeathRecipient = dr
+                    } else {
+                        try {
+                            clientToken.unlinkToDeath(dr, 0)
+                        } catch (_: Throwable) {}
+                    }
+                }
+            } catch (_: Throwable) {}
+        }
+
+        val readyLatch = CountDownLatch(1)
+        var startSucceeded = false
+        val worker = Thread({
+            runSystemTouchLockJni(sessionId, stopFlag, callback) { ok ->
+                startSucceeded = ok
+                readyLatch.countDown()
+            }
+        }, "SystemTouchLockWorker").apply {
+            isDaemon = true
+        }
+
+        synchronized(sysTouchLockLifecycleLock) {
+            if (sessionId == sysTouchLockSessionId && !stopFlag.get()) {
+                sysTouchLockWorkerThread = worker
+                worker.start()
+            } else {
+                readyLatch.countDown()
+                return false
+            }
+        }
+
+        try {
+            readyLatch.await(2500L, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {}
+
+        if (!startSucceeded) {
+            stopSystemTouchLockInternal("start_failed")
+            return false
+        }
+        return true
+    }
+
+    override fun sendSystemTouchLockHeartbeat() {
+        lastSysTouchLockHeartbeatElapsedMs = SystemClock.elapsedRealtime()
+    }
+
+    override fun stopSystemTouchLock(reason: String?) {
+        stopSystemTouchLockInternal(reason?.takeIf { it.isNotBlank() } ?: "dihentikan")
+    }
+
+    override fun getSystemTouchLockAbsRange(): IntArray {
+        return sysAbsRange.copyOf()
+    }
+
     override fun destroy() {
+        stopSystemTouchLockInternal("service_destroy")
         stopTouchGrabTestInternal("service_destroy")
         closeKeyboard()
         synchronized(mouseLock) {
@@ -683,13 +792,19 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
         val name: String,
         val hasMtX: Boolean,
         val hasMtY: Boolean,
-        val hasDirectProp: Boolean
+        val hasDirectProp: Boolean,
+        val minX: Int = 0,
+        val maxX: Int = 0,
+        val minY: Int = 0,
+        val maxY: Int = 0
     ) {
         val isGcore: Boolean get() = name.contains("gcore", ignoreCase = true)
         val isMultitouch: Boolean get() = hasMtX && hasMtY
     }
 
-    private class RawTouchStreamParser {
+    private class RawTouchStreamParser(
+        private val emitSynMarkers: Boolean = false
+    ) {
         companion object {
             const val MAX_SLOTS = 32
             private const val EV_SYN = 0
@@ -830,8 +945,10 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
                 EV_SYN -> {
                     if (code == SYN_REPORT) {
                         batchSynFrames++
+                        var emittedAnySlot = false
                         for (s in 0 until MAX_SLOTS) {
                             if (!slotDirty[s]) continue
+                            emittedAnySlot = true
                             val act = slotPendingAction[s]
                             batchSlots.add(s)
                             batchTrackingIds.add(slotTrackingId[s])
@@ -844,6 +961,13 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
                             }
                             slotDirty[s] = false
                             slotPendingAction[s] = ACTION_MOVE
+                        }
+                        if (emitSynMarkers && emittedAnySlot) {
+                            batchSlots.add(-1)
+                            batchTrackingIds.add(0)
+                            batchPosX.add(0)
+                            batchPosY.add(0)
+                            batchActions.add(0)
                         }
                     }
                 }
@@ -920,6 +1044,175 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
             try {
                 token.unlinkToDeath(dr, 0)
             } catch (_: Throwable) {}
+        }
+    }
+
+    private fun stopSystemTouchLockInternal(@Suppress("UNUSED_PARAMETER") reason: String) {
+        val worker: Thread?
+        synchronized(sysTouchLockLifecycleLock) {
+            sysTouchLockSessionId++
+            sysTouchLockStopFlag?.set(true)
+            worker = sysTouchLockWorkerThread
+            unlinkSysTouchLockDeathRecipientLocked()
+        }
+        if (worker != null && worker !== Thread.currentThread()) {
+            try {
+                worker.join(800L)
+            } catch (_: InterruptedException) {}
+        }
+    }
+
+    private fun unlinkSysTouchLockDeathRecipientLocked() {
+        val token = sysTouchLockDeathToken
+        val dr = sysTouchLockDeathRecipient
+        sysTouchLockDeathToken = null
+        sysTouchLockDeathRecipient = null
+        if (token != null && dr != null) {
+            try {
+                token.unlinkToDeath(dr, 0)
+            } catch (_: Throwable) {}
+        }
+    }
+
+    private fun runSystemTouchLockJni(
+        sessionId: Long,
+        stopFlag: AtomicBoolean,
+        callback: ITouchGrabEventCallback,
+        onReadySignal: (Boolean) -> Unit
+    ) {
+        var signaled = false
+        fun signalOnce(ok: Boolean) {
+            if (!signaled) {
+                signaled = true
+                onReadySignal(ok)
+            }
+        }
+
+        try {
+            try {
+                Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY)
+            } catch (_: Throwable) {}
+
+            val candidate = findTouchscreenCandidate(logProbeErrors = false)
+            if (candidate == null) {
+                lastErrorMessage = "Device touchscreen (gcore / multitouch) tidak ditemukan di /dev/input/."
+                signalOnce(false)
+                return
+            }
+
+            val fd = TouchGrabNative.nativeOpenReadOnlyNonBlock(candidate.path)
+            if (fd < 0) {
+                lastErrorMessage = "Gagal membuka ${candidate.path}: ${TouchGrabNative.nativeStrError(fd)} (errno=${-fd})"
+                signalOnce(false)
+                return
+            }
+
+            var grabSuccess = false
+            var ungrabRc = 0
+            var closeRc = 0
+            var stopReason = ""
+            try {
+                val xMinMax = IntArray(2)
+                val yMinMax = IntArray(2)
+                var rcX = TouchGrabNative.nativeGetAbsAxisRange(fd, 0x35, xMinMax)
+                if (rcX != 0 || xMinMax[1] <= xMinMax[0]) {
+                    rcX = TouchGrabNative.nativeGetAbsAxisRange(fd, 0x00, xMinMax)
+                }
+                var rcY = TouchGrabNative.nativeGetAbsAxisRange(fd, 0x36, yMinMax)
+                if (rcY != 0 || yMinMax[1] <= yMinMax[0]) {
+                    rcY = TouchGrabNative.nativeGetAbsAxisRange(fd, 0x01, yMinMax)
+                }
+
+                val minX = if (rcX == 0 && xMinMax[1] > xMinMax[0]) xMinMax[0] else candidate.minX
+                val maxX = if (rcX == 0 && xMinMax[1] > xMinMax[0]) xMinMax[1] else candidate.maxX
+                val minY = if (rcY == 0 && yMinMax[1] > yMinMax[0]) yMinMax[0] else candidate.minY
+                val maxY = if (rcY == 0 && yMinMax[1] > yMinMax[0]) yMinMax[1] else candidate.maxY
+                sysAbsRange = intArrayOf(minX, maxX, minY, maxY)
+
+                if (stopFlag.get() || sessionId != sysTouchLockSessionId) {
+                    stopReason = "stopped"
+                    signalOnce(false)
+                    return
+                }
+
+                val grabRc = TouchGrabNative.nativeIoctlGrab(fd, 1)
+                if (grabRc != 0) {
+                    lastErrorMessage = "Gagal ioctl EVIOCGRAB(1): ${TouchGrabNative.nativeStrError(grabRc)} (errno=${-grabRc})"
+                    stopReason = "grab_failed"
+                    signalOnce(false)
+                    return
+                }
+
+                grabSuccess = true
+                lastSysTouchLockHeartbeatElapsedMs = SystemClock.elapsedRealtime()
+                signalOnce(true)
+
+                val rawCap = 256
+                val rawTypes = IntArray(rawCap)
+                val rawCodes = IntArray(rawCap)
+                val rawValues = IntArray(rawCap)
+                val parser = RawTouchStreamParser(emitSynMarkers = true)
+
+                while (!stopFlag.get() && sessionId == sysTouchLockSessionId) {
+                    val nowElapsed = SystemClock.elapsedRealtime()
+                    if ((nowElapsed - lastSysTouchLockHeartbeatElapsedMs) > 3000L) {
+                        lastErrorMessage = "Kunci sentuh dilepas otomatis: detak jantung aplikasi habis >3 detik"
+                        stopReason = "heartbeat_timeout_3s"
+                        break
+                    }
+                    val count = TouchGrabNative.nativePollAndReadRawEvents(
+                        fd, 20, rawTypes, rawCodes, rawValues, rawCap
+                    )
+                    if (count < 0) {
+                        lastErrorMessage = "Error membaca sentuhan mentah: ${TouchGrabNative.nativeStrError(count)} (errno=${-count})"
+                        stopReason = "read_error"
+                        break
+                    }
+                    if (stopFlag.get() || sessionId != sysTouchLockSessionId) {
+                        stopReason = "stopped"
+                        break
+                    }
+                    if (count > 0) {
+                        parser.resetBatch()
+                        for (i in 0 until count) {
+                            parser.feed(rawTypes[i], rawCodes[i], rawValues[i])
+                        }
+                        if (!parser.emitToCallback(callback, SystemClock.uptimeMillis())) {
+                            stopReason = "callback_dead"
+                            break
+                        }
+                    }
+                }
+            } finally {
+                signalOnce(false)
+                if (grabSuccess) {
+                    ungrabRc = TouchGrabNative.nativeIoctlGrab(fd, 0)
+                }
+                closeRc = TouchGrabNative.nativeCloseFd(fd)
+                val restored = (!grabSuccess && closeRc == 0) || (grabSuccess && ungrabRc == 0 && closeRc == 0)
+                if (grabSuccess) {
+                    try {
+                        callback.onTestCompleted(
+                            stopReason.isEmpty() || stopReason == "stopped",
+                            stopReason.ifBlank { "stopped" },
+                            lastErrorMessage,
+                            restored
+                        )
+                    } catch (_: Throwable) {}
+                }
+            }
+        } catch (t: Throwable) {
+            lastErrorMessage = "${t.javaClass.simpleName}: ${t.message}"
+            signalOnce(false)
+        } finally {
+            synchronized(sysTouchLockLifecycleLock) {
+                if (sysTouchLockWorkerThread === Thread.currentThread()) {
+                    sysTouchLockWorkerThread = null
+                }
+                if (sessionId == sysTouchLockSessionId) {
+                    unlinkSysTouchLockDeathRecipientLocked()
+                }
+            }
         }
     }
 
@@ -1498,8 +1791,8 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
         }
     }
 
-    private fun findTouchscreenCandidate(): TouchCandidate? {
-        val probeOut = runGeteventLpDirect()
+    private fun findTouchscreenCandidate(logProbeErrors: Boolean = true): TouchCandidate? {
+        val probeOut = runGeteventLpDirect(logProbeErrors)
         if (!probeOut.isNullOrBlank()) {
             val candidates = parseGeteventLpOutput(probeOut)
             val chosen = candidates.firstOrNull { it.isGcore && it.isMultitouch }
@@ -1543,7 +1836,7 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
             }
     }
 
-    private fun runGeteventLpDirect(): String? {
+    private fun runGeteventLpDirect(logErrors: Boolean = true): String? {
         for (bin in listOf("/system/bin/getevent", "getevent")) {
             var proc: java.lang.Process? = null
             try {
@@ -1554,7 +1847,9 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
                 proc.waitFor()
                 if (out.isNotBlank()) return out
             } catch (t: Throwable) {
-                appendTouchGrabLog("$bin -lp gagal: ${t.message}")
+                if (logErrors) {
+                    appendTouchGrabLog("$bin -lp gagal: ${t.message}")
+                }
             } finally {
                 try { proc?.destroy() } catch (_: Throwable) {}
             }
@@ -1563,16 +1858,21 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
     }
 
     private fun parseGeteventLpOutput(output: String): List<TouchCandidate> {
+        val minMaxRegex = Regex("""min\s+(-?\d+)\s*,\s*max\s+(-?\d+)""")
         val list = ArrayList<TouchCandidate>()
         var currentPath: String? = null
         var currentName = ""
         var hasMtX = false
         var hasMtY = false
         var hasDirect = false
+        var minX = 0
+        var maxX = 0
+        var minY = 0
+        var maxY = 0
 
         fun flush() {
             val path = currentPath ?: return
-            list.add(TouchCandidate(path, currentName, hasMtX, hasMtY, hasDirect))
+            list.add(TouchCandidate(path, currentName, hasMtX, hasMtY, hasDirect, minX, maxX, minY, maxY))
         }
 
         for (raw in output.lineSequence()) {
@@ -1585,6 +1885,10 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
                 hasMtX = false
                 hasMtY = false
                 hasDirect = false
+                minX = 0
+                maxX = 0
+                minY = 0
+                maxY = 0
             } else if (currentPath != null) {
                 when {
                     line.startsWith("name:") -> {
@@ -1592,9 +1896,27 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
                     }
                     line.contains("ABS_MT_POSITION_X") || line.contains(" 0035 ") -> {
                         hasMtX = true
+                        val m = minMaxRegex.find(line)
+                        if (m != null) {
+                            val lo = m.groupValues[1].toIntOrNull()
+                            val hi = m.groupValues[2].toIntOrNull()
+                            if (lo != null && hi != null && hi > lo) {
+                                minX = lo
+                                maxX = hi
+                            }
+                        }
                     }
                     line.contains("ABS_MT_POSITION_Y") || line.contains(" 0036 ") -> {
                         hasMtY = true
+                        val m = minMaxRegex.find(line)
+                        if (m != null) {
+                            val lo = m.groupValues[1].toIntOrNull()
+                            val hi = m.groupValues[2].toIntOrNull()
+                            if (lo != null && hi != null && hi > lo) {
+                                minY = lo
+                                maxY = hi
+                            }
+                        }
                     }
                     line.contains("INPUT_PROP_DIRECT") || line.contains("DIRECT") -> {
                         hasDirect = true
