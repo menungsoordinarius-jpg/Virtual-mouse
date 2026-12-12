@@ -10,4 +10,7 @@ interface IControllerUhidService {
     boolean sendMouseReport(int buttonsMask, int dx, int dy, int wheel) = 6;
     void closeMouse() = 7;
     String getMouseDebugInfo() = 8;
+    boolean startTouchGrabTest(IBinder clientToken, long durationMs) = 9;
+    void stopTouchGrabTest(String reason) = 10;
+    String getTouchGrabTestStatus() = 11;
 }

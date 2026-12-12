@@ -19,6 +19,7 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.AppCompatTextView
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -114,6 +115,7 @@ class DeveloperToolsActivity : AppCompatActivity() {
         setupCoordinateInputs()
         setupLogConsole()
         setupTestButtons()
+        setupTouchGrabTestUi()
         setupOverlayCallback()
     }
 
@@ -131,6 +133,7 @@ class DeveloperToolsActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
+        TouchGrabTestManager.stopTest("aplikasi ditutup")
         LogConsoleStore.isConsoleVisible = false
         cancelLogConsoleCallbacks()
         LogConsoleStore.drainPendingLogsToBuffer()
@@ -138,12 +141,18 @@ class DeveloperToolsActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        TouchGrabTestManager.stopTest("layar_pengembang_ditutup")
         super.onDestroy()
         LogConsoleStore.isConsoleVisible = false
         LogConsoleStore.onClearedUiCallback = null
         cancelLogConsoleCallbacks()
         countdownJob?.cancel()
         OverlayManager.onOverlayStateChanged = null
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        TouchGrabTestManager.onActivityTouchEventDuringOrAfterTest(ev.actionMasked)
+        return super.dispatchTouchEvent(ev)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -366,6 +375,120 @@ class DeveloperToolsActivity : AppCompatActivity() {
             val coords = getTargetCoordinates() ?: return@setOnClickListener
             startCountdown("Klik kiri varian E") {
                 executeVariantE(coords.first, coords.second)
+            }
+        }
+    }
+
+    private fun setupTouchGrabTestUi() {
+        binding.btnTestTouchGrab5s.setOnClickListener {
+            TouchGrabTestManager.start5SecondTest(this)
+        }
+
+        lifecycleScope.launch {
+            TouchGrabTestManager.uiState.collect { state ->
+                renderTouchGrabState(state)
+            }
+        }
+    }
+
+    private fun renderTouchGrabState(state: TouchGrabUiState) {
+        when (state.phase) {
+            TouchGrabPhase.IDLE -> {
+                binding.tvTouchGrabStatusBadge.text = getString(R.string.touch_grab_status_idle)
+                binding.tvTouchGrabStatusBadge.setBackgroundResource(R.drawable.bg_status_badge_warn)
+                binding.tvTouchGrabStatusBadge.setTextColor(
+                    ContextCompat.getColor(this, R.color.oneui_chip_warn_text)
+                )
+                binding.btnTestTouchGrab5s.isEnabled = true
+                binding.btnTestTouchGrab5s.text = getString(R.string.touch_grab_btn_start)
+                binding.tvTouchGrabResult.text =
+                    "Status: Siap diuji.\nTekan tombol di atas lalu sentuh layar selama 5 detik untuk menguji apakah sentuhan tertahan."
+            }
+
+            TouchGrabPhase.RUNNING -> {
+                binding.tvTouchGrabStatusBadge.text = getString(R.string.touch_grab_status_running)
+                binding.tvTouchGrabStatusBadge.setBackgroundResource(R.drawable.bg_status_badge_warn)
+                binding.tvTouchGrabStatusBadge.setTextColor(
+                    ContextCompat.getColor(this, R.color.oneui_chip_warn_text)
+                )
+                binding.btnTestTouchGrab5s.isEnabled = false
+                binding.btnTestTouchGrab5s.text = String.format(
+                    Locale.US,
+                    getString(R.string.touch_grab_btn_running),
+                    state.remainingMs / 1000.0
+                )
+                val deviceLabel = if (state.devicePath.isNotBlank()) {
+                    "${state.devicePath} (${state.deviceName.ifBlank { "-" }})"
+                } else {
+                    "Mencari /dev/input/eventN..."
+                }
+                binding.tvTouchGrabResult.text = buildString {
+                    appendLine("Status: ${if (state.isLockedNow) "LAYAR TERKUNCI (EVIOCGRAB=1)" else "Menyiapkan UserService..."}")
+                    appendLine("Perangkat: $deviceLabel")
+                    if (state.ioctlMethod.isNotBlank()) {
+                        appendLine("Cara ioctl: ${state.ioctlMethod}")
+                    }
+                    appendLine("Event mentah terbaca UserService: ${state.totalEvents} (SYN=${state.synEvents}, ABS=${state.absEvents}, KEY=${state.keyEvents})")
+                    append("Sentuhan tembus ke UI Android saat dikunci: ${state.androidTouchesDuringLock}")
+                }
+            }
+
+            TouchGrabPhase.SUCCESS,
+            TouchGrabPhase.FAILED,
+            TouchGrabPhase.CANCELLED -> {
+                val badgeRes: Int
+                val badgeTextRes: Int
+                val badgeTextColorRes: Int
+                when (state.phase) {
+                    TouchGrabPhase.SUCCESS -> {
+                        badgeTextRes = R.string.touch_grab_status_success
+                        badgeRes = R.drawable.bg_status_badge_green
+                        badgeTextColorRes = R.color.oneui_chip_green_text
+                    }
+                    TouchGrabPhase.CANCELLED -> {
+                        badgeTextRes = R.string.touch_grab_status_cancelled
+                        badgeRes = R.drawable.bg_status_badge_warn
+                        badgeTextColorRes = R.color.oneui_chip_warn_text
+                    }
+                    else -> {
+                        badgeTextRes = R.string.touch_grab_status_failed
+                        badgeRes = R.drawable.bg_status_badge_red
+                        badgeTextColorRes = R.color.oneui_chip_red_text
+                    }
+                }
+                binding.tvTouchGrabStatusBadge.text = getString(badgeTextRes)
+                binding.tvTouchGrabStatusBadge.setBackgroundResource(badgeRes)
+                binding.tvTouchGrabStatusBadge.setTextColor(
+                    ContextCompat.getColor(this, badgeTextColorRes)
+                )
+                binding.btnTestTouchGrab5s.isEnabled = true
+                binding.btnTestTouchGrab5s.text = getString(R.string.touch_grab_btn_start)
+
+                val resultLabel = when (state.phase) {
+                    TouchGrabPhase.SUCCESS -> "BERHASIL"
+                    TouchGrabPhase.CANCELLED -> "DILEPAS LEBIH AWAL (${state.releaseReason})"
+                    else -> "GAGAL (${state.releaseReason.ifBlank { "error" }})"
+                }
+                val screenNormalLabel = when {
+                    !state.screenRestored -> "TIDAK / PERIKSA ERROR UNGRAB & CLOSE FD"
+                    state.postUnlockTouchConfirmed -> "YA — TERKONFIRMASI (EVIOCGRAB=0, fd ditutup, sentuhan UI kembali merespons)"
+                    state.awaitingPostUnlockTouchConfirm -> "YA (EVIOCGRAB=0 & fd ditutup berhasil — sentuh layar untuk konfirmasi)"
+                    else -> "YA"
+                }
+
+                binding.tvTouchGrabResult.text = buildString {
+                    appendLine("Hasil: $resultLabel")
+                    if (state.devicePath.isNotBlank()) {
+                        appendLine("Perangkat: ${state.devicePath} (${state.deviceName.ifBlank { "-" }})")
+                    }
+                    if (state.ioctlMethod.isNotBlank()) {
+                        appendLine("Cara ioctl: ${state.ioctlMethod}")
+                    }
+                    appendLine("Event terbaca selama kunci: ${state.totalEvents} (SYN=${state.synEvents}, ABS=${state.absEvents}, KEY=${state.keyEvents})")
+                    appendLine("Sentuhan tembus ke UI saat dikunci: ${state.androidTouchesDuringLock}")
+                    appendLine("Pesan error: ${state.errorMessage.ifBlank { "Tidak ada" }}")
+                    append("Layar kembali normal: $screenNormalLabel")
+                }
             }
         }
     }

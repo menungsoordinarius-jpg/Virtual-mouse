@@ -1,25 +1,46 @@
 package com.sanny.pointertest
 
 import android.content.Context
+import android.os.Build
+import android.os.IBinder
+import android.os.Process
+import android.os.SystemClock
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
+import android.system.StructPollfd
 import androidx.annotation.Keep
+import org.json.JSONArray
+import org.json.JSONObject
+import org.lsposed.hiddenapibypass.HiddenApiBypass
+import java.io.BufferedReader
+import java.io.File
 import java.io.FileDescriptor
+import java.io.InputStreamReader
+import java.lang.reflect.Constructor
+import java.lang.reflect.Field
+import java.lang.reflect.Method
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Shizuku UserService untuk membuat perangkat keyboard & mouse virtual UHID (/dev/uhid).
+ * Shizuku UserService untuk membuat perangkat keyboard & mouse virtual UHID (/dev/uhid),
+ * serta tes kelayakan kunci layar sentuh EVIOCGRAB.
  */
 @Keep
 class ControllerUhidUserService : IControllerUhidService.Stub {
+
+    private var serviceContext: Context? = null
 
     @Keep
     constructor() : super()
 
     @Keep
-    constructor(@Suppress("UNUSED_PARAMETER") context: Context) : super()
+    constructor(context: Context) : super() {
+        serviceContext = context
+    }
 
     companion object {
         private const val UHID_PATH = "/dev/uhid"
@@ -129,6 +150,42 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
     private var mouseReportFailCount: Long = 0L
 
     private val mouseSeenEvents = ArrayList<String>()
+
+    // State tes kelayakan kunci layar sentuh EVIOCGRAB (terpisah dari UHID keyboard/mouse)
+    private val touchGrabLifecycleLock = Any()
+    private val touchGrabStateLock = Any()
+
+    @Volatile
+    private var touchGrabSessionId: Long = 0L
+
+    @Volatile
+    private var touchGrabStopFlag: AtomicBoolean? = null
+
+    private var touchGrabWorkerThread: Thread? = null
+    private var touchGrabDeathToken: IBinder? = null
+    private var touchGrabDeathRecipient: IBinder.DeathRecipient? = null
+
+    private var tgRunning: Boolean = false
+    private var tgCompleted: Boolean = false
+    private var tgSuccess: Boolean = false
+    private var tgScreenRestored: Boolean = true
+    private var tgDevicePath: String = ""
+    private var tgDeviceName: String = ""
+    private var tgIoctlMethod: String = ""
+    private var tgGrabRc: Int = -1
+    private var tgUngrabRc: Int = -1
+    private var tgCloseRc: Int = -1
+    private var tgTotalEvents: Long = 0L
+    private var tgSynEvents: Long = 0L
+    private var tgAbsEvents: Long = 0L
+    private var tgKeyEvents: Long = 0L
+    private var tgStartElapsedMs: Long = 0L
+    private var tgEndElapsedMs: Long = 0L
+    private var tgDurationMs: Long = 5000L
+    private var tgReleaseReason: String = ""
+    private var tgErrorMessage: String = ""
+    private var tgLogSeq: Long = 0L
+    private val tgLogs = ArrayList<Pair<Long, String>>()
 
     override fun openKeyboard(): Boolean {
         synchronized(keyboardLock) {
@@ -306,7 +363,133 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
 
     override fun getLastError(): String = lastErrorMessage
 
+    override fun startTouchGrabTest(clientToken: IBinder?, durationMs: Long): Boolean {
+        val safeDurationMs = durationMs.coerceIn(1000L, 10_000L)
+        stopTouchGrabTestInternal("restart_tes_baru")
+
+        val stopFlag = AtomicBoolean(false)
+        val sessionId: Long
+        synchronized(touchGrabLifecycleLock) {
+            sessionId = ++touchGrabSessionId
+            touchGrabStopFlag = stopFlag
+        }
+
+        synchronized(touchGrabStateLock) {
+            tgRunning = true
+            tgCompleted = false
+            tgSuccess = false
+            tgScreenRestored = true
+            tgDevicePath = ""
+            tgDeviceName = ""
+            tgIoctlMethod = ""
+            tgGrabRc = -1
+            tgUngrabRc = -1
+            tgCloseRc = -1
+            tgTotalEvents = 0L
+            tgSynEvents = 0L
+            tgAbsEvents = 0L
+            tgKeyEvents = 0L
+            tgStartElapsedMs = SystemClock.elapsedRealtime()
+            tgEndElapsedMs = 0L
+            tgDurationMs = safeDurationMs
+            tgReleaseReason = ""
+            tgErrorMessage = ""
+            tgLogSeq = 0L
+            tgLogs.clear()
+        }
+
+        if (clientToken != null) {
+            val dr = IBinder.DeathRecipient {
+                appendTouchGrabLog("Proses aplikasi klien mati (binderDied); segera melepas kunci sentuh.")
+                stopTouchGrabTest("aplikasi_ditutup_mendadak")
+            }
+            try {
+                clientToken.linkToDeath(dr, 0)
+                synchronized(touchGrabLifecycleLock) {
+                    if (sessionId == touchGrabSessionId) {
+                        touchGrabDeathToken = clientToken
+                        touchGrabDeathRecipient = dr
+                    } else {
+                        try {
+                            clientToken.unlinkToDeath(dr, 0)
+                        } catch (_: Throwable) {}
+                    }
+                }
+            } catch (t: Throwable) {
+                appendTouchGrabLog("Peringatan linkToDeath gagal: ${t.message}")
+            }
+        }
+
+        val worker = Thread({
+            runTouchGrabTestSession(sessionId, stopFlag, safeDurationMs)
+        }, "TouchGrabTestWorker").apply {
+            isDaemon = true
+        }
+
+        synchronized(touchGrabLifecycleLock) {
+            if (sessionId == touchGrabSessionId && !stopFlag.get()) {
+                touchGrabWorkerThread = worker
+                worker.start()
+                return true
+            }
+        }
+        return false
+    }
+
+    override fun stopTouchGrabTest(reason: String?) {
+        stopTouchGrabTestInternal(reason?.takeIf { it.isNotBlank() } ?: "dihentikan_pengguna")
+    }
+
+    override fun getTouchGrabTestStatus(): String {
+        synchronized(touchGrabStateLock) {
+            val now = SystemClock.elapsedRealtime()
+            val elapsed = if (tgStartElapsedMs > 0L) {
+                val endRef = if (!tgRunning && tgEndElapsedMs > 0L) tgEndElapsedMs else now
+                (endRef - tgStartElapsedMs).coerceAtLeast(0L)
+            } else {
+                0L
+            }
+            val remaining = if (tgRunning) {
+                (tgDurationMs - elapsed).coerceAtLeast(0L)
+            } else {
+                0L
+            }
+            val json = JSONObject().apply {
+                put("running", tgRunning)
+                put("completed", tgCompleted)
+                put("success", tgSuccess)
+                put("screenRestored", tgScreenRestored)
+                put("devicePath", tgDevicePath)
+                put("deviceName", tgDeviceName)
+                put("ioctlMethod", tgIoctlMethod)
+                put("grabRc", tgGrabRc)
+                put("ungrabRc", tgUngrabRc)
+                put("closeRc", tgCloseRc)
+                put("totalEvents", tgTotalEvents)
+                put("synEvents", tgSynEvents)
+                put("absEvents", tgAbsEvents)
+                put("keyEvents", tgKeyEvents)
+                put("elapsedMs", elapsed)
+                put("remainingMs", remaining)
+                put("releaseReason", tgReleaseReason)
+                put("errorMessage", tgErrorMessage)
+                val arr = JSONArray()
+                for ((seq, msg) in tgLogs) {
+                    arr.put(
+                        JSONObject().apply {
+                            put("seq", seq)
+                            put("msg", msg)
+                        }
+                    )
+                }
+                put("logs", arr)
+            }
+            return json.toString()
+        }
+    }
+
     override fun destroy() {
+        stopTouchGrabTestInternal("service_destroy")
         closeKeyboard()
         synchronized(mouseLock) {
             closeMouseInternal()
@@ -468,5 +651,629 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
                 break
             }
         }
+    }
+
+    // =====================================================================
+    // Tes Kelayakan Kunci Layar Sentuh (EVIOCGRAB 0x40044590)
+    // =====================================================================
+
+    private data class TouchCandidate(
+        val path: String,
+        val name: String,
+        val hasMtX: Boolean,
+        val hasMtY: Boolean,
+        val hasDirectProp: Boolean
+    ) {
+        val isGcore: Boolean get() = name.contains("gcore", ignoreCase = true)
+        val isMultitouch: Boolean get() = hasMtX && hasMtY
+    }
+
+    private fun appendTouchGrabLog(message: String) {
+        synchronized(touchGrabStateLock) {
+            tgLogSeq++
+            tgLogs.add(Pair(tgLogSeq, message))
+            if (tgLogs.size > 120) {
+                tgLogs.removeAt(0)
+            }
+        }
+    }
+
+    private fun stopTouchGrabTestInternal(reason: String) {
+        val worker: Thread?
+        synchronized(touchGrabLifecycleLock) {
+            touchGrabSessionId++
+            touchGrabStopFlag?.set(true)
+            worker = touchGrabWorkerThread
+            unlinkDeathRecipientLocked()
+        }
+        synchronized(touchGrabStateLock) {
+            if (tgRunning && tgReleaseReason.isBlank()) {
+                tgReleaseReason = reason
+            }
+        }
+        if (worker != null && worker !== Thread.currentThread()) {
+            try {
+                worker.join(800L)
+            } catch (_: InterruptedException) {}
+        }
+    }
+
+    private fun unlinkDeathRecipientLocked() {
+        val token = touchGrabDeathToken
+        val dr = touchGrabDeathRecipient
+        touchGrabDeathToken = null
+        touchGrabDeathRecipient = null
+        if (token != null && dr != null) {
+            try {
+                token.unlinkToDeath(dr, 0)
+            } catch (_: Throwable) {}
+        }
+    }
+
+    private fun runTouchGrabTestSession(
+        sessionId: Long,
+        stopFlag: AtomicBoolean,
+        durationMs: Long
+    ) {
+        try {
+            appendTouchGrabLog("Memulai pencarian /dev/input/eventN touchscreen (prioritas gcore)...")
+            val candidate = findTouchscreenCandidate()
+            if (candidate == null) {
+                synchronized(touchGrabStateLock) {
+                    tgRunning = false
+                    tgCompleted = true
+                    tgSuccess = false
+                    tgScreenRestored = true
+                    tgEndElapsedMs = SystemClock.elapsedRealtime()
+                    tgReleaseReason = "device_tidak_ditemukan"
+                    tgErrorMessage = "Device touchscreen (gcore / multitouch) tidak ditemukan di /dev/input/."
+                }
+                appendTouchGrabLog("GAGAL: Device touchscreen (gcore) tidak ditemukan.")
+                return
+            }
+
+            synchronized(touchGrabStateLock) {
+                tgDevicePath = candidate.path
+                tgDeviceName = candidate.name
+            }
+            appendTouchGrabLog("Device ditemukan: ${candidate.path} (name=\"${candidate.name}\", gcore=${candidate.isGcore})")
+
+            val jniReady = TouchGrabNative.ensureLoaded(serviceContext)
+            appendTouchGrabLog("Status JNI libtouchgrab.so: ready=$jniReady (${TouchGrabNative.loadDetail})")
+
+            if (jniReady) {
+                runTouchGrabWithJni(sessionId, stopFlag, durationMs, candidate)
+            } else {
+                runTouchGrabWithHiddenApiFallback(sessionId, stopFlag, durationMs, candidate)
+            }
+        } catch (t: Throwable) {
+            synchronized(touchGrabStateLock) {
+                tgRunning = false
+                tgCompleted = true
+                tgSuccess = false
+                tgEndElapsedMs = SystemClock.elapsedRealtime()
+                if (tgReleaseReason.isBlank()) tgReleaseReason = "exception"
+                tgErrorMessage = "${t.javaClass.simpleName}: ${t.message}"
+            }
+            appendTouchGrabLog("ERROR tak terduga: ${t.javaClass.simpleName}: ${t.message}")
+        } finally {
+            synchronized(touchGrabLifecycleLock) {
+                if (touchGrabWorkerThread === Thread.currentThread()) {
+                    touchGrabWorkerThread = null
+                }
+                unlinkDeathRecipientLocked()
+            }
+        }
+    }
+
+    private fun runTouchGrabWithJni(
+        sessionId: Long,
+        stopFlag: AtomicBoolean,
+        durationMs: Long,
+        candidate: TouchCandidate
+    ) {
+        val methodDesc = "JNI native ioctl(fd, 0x40044590, 1/0) [${TouchGrabNative.loadDetail}]"
+        synchronized(touchGrabStateLock) {
+            tgIoctlMethod = methodDesc
+        }
+        appendTouchGrabLog("Cara ioctl yang dipakai: $methodDesc")
+
+        val fd = TouchGrabNative.nativeOpenReadOnlyNonBlock(candidate.path)
+        if (fd < 0) {
+            val errStr = "${TouchGrabNative.nativeStrError(fd)} (errno=${-fd})"
+            synchronized(touchGrabStateLock) {
+                tgRunning = false
+                tgCompleted = true
+                tgSuccess = false
+                tgScreenRestored = true
+                tgEndElapsedMs = SystemClock.elapsedRealtime()
+                tgReleaseReason = "gagal_open"
+                tgErrorMessage = "Gagal membuka ${candidate.path}: $errStr"
+            }
+            appendTouchGrabLog("GAGAL open(${candidate.path}): $errStr")
+            return
+        }
+
+        val kernelName = TouchGrabNative.nativeGetDeviceName(fd)
+        if (!kernelName.isNullOrBlank()) {
+            synchronized(touchGrabStateLock) {
+                tgDeviceName = kernelName
+            }
+            appendTouchGrabLog("Konfirmasi EVIOCGNAME: \"$kernelName\" (fd=$fd)")
+        }
+
+        var grabSuccess = false
+        var ungrabRc = -1
+        var closeRc = -1
+        var loopError = ""
+        var totalEvents = 0L
+        var synEvents = 0L
+        var absEvents = 0L
+        var keyEvents = 0L
+
+        try {
+            val grabRc = TouchGrabNative.nativeIoctlGrab(fd, 1)
+            synchronized(touchGrabStateLock) {
+                tgGrabRc = grabRc
+            }
+            if (grabRc != 0) {
+                val errStr = "${TouchGrabNative.nativeStrError(grabRc)} (errno=${-grabRc})"
+                loopError = "Gagal ioctl EVIOCGRAB(0x40044590, 1): $errStr"
+                appendTouchGrabLog("GAGAL EVIOCGRAB(1): $errStr")
+                return
+            }
+
+            grabSuccess = true
+            val startMs = SystemClock.elapsedRealtime()
+            val deadlineMs = startMs + durationMs
+            synchronized(touchGrabStateLock) {
+                tgStartElapsedMs = startMs
+            }
+            appendTouchGrabLog(
+                "EVIOCGRAB(0x40044590, arg=1) BERHASIL! Layar dikunci selama ${durationMs / 1000.0} detik. " +
+                    "UserService membaca event sentuh sendiri..."
+            )
+
+            val batchStats = LongArray(4)
+            var nextSecReport = 1
+            while (!stopFlag.get() && sessionId == touchGrabSessionId) {
+                val now = SystemClock.elapsedRealtime()
+                if (now >= deadlineMs) {
+                    synchronized(touchGrabStateLock) {
+                        if (tgReleaseReason.isBlank()) {
+                            tgReleaseReason = "selesai_5_detik"
+                        }
+                    }
+                    break
+                }
+                val rem = (deadlineMs - now).coerceAtLeast(1L)
+                val pollMs = minOf(30L, rem).toInt()
+                val rc = TouchGrabNative.nativePollAndReadEvents(fd, pollMs, batchStats)
+                if (rc < 0) {
+                    val errStr = "${TouchGrabNative.nativeStrError(rc)} (errno=${-rc})"
+                    loopError = "Error membaca event dari ${candidate.path}: $errStr"
+                    appendTouchGrabLog("ERROR read/poll: $errStr")
+                    break
+                }
+                if (rc > 0) {
+                    totalEvents += batchStats[0]
+                    synEvents += batchStats[1]
+                    absEvents += batchStats[2]
+                    keyEvents += batchStats[3]
+                    synchronized(touchGrabStateLock) {
+                        tgTotalEvents = totalEvents
+                        tgSynEvents = synEvents
+                        tgAbsEvents = absEvents
+                        tgKeyEvents = keyEvents
+                    }
+                }
+
+                val elapsedSec = ((SystemClock.elapsedRealtime() - startMs) / 1000L).toInt()
+                if (elapsedSec >= nextSecReport && nextSecReport <= 5) {
+                    appendTouchGrabLog(
+                        "Detik ke-$nextSecReport terkunci: terbaca total=$totalEvents event " +
+                            "(SYN=$synEvents, ABS=$absEvents, KEY=$keyEvents)"
+                    )
+                    nextSecReport++
+                }
+            }
+        } finally {
+            if (grabSuccess) {
+                ungrabRc = TouchGrabNative.nativeIoctlGrab(fd, 0)
+                val ungrabDesc = if (ungrabRc == 0) {
+                    "OK (0)"
+                } else {
+                    "${TouchGrabNative.nativeStrError(ungrabRc)} (errno=${-ungrabRc})"
+                }
+                appendTouchGrabLog("Melepas kunci: ioctl(EVIOCGRAB, arg=0) -> $ungrabDesc")
+            }
+
+            closeRc = TouchGrabNative.nativeCloseFd(fd)
+            val closeDesc = if (closeRc == 0) {
+                "OK (0)"
+            } else {
+                "${TouchGrabNative.nativeStrError(closeRc)} (errno=${-closeRc})"
+            }
+            appendTouchGrabLog("Menutup fd=$fd: close() -> $closeDesc")
+
+            val restored = if (!grabSuccess) {
+                closeRc == 0
+            } else {
+                (ungrabRc == 0 && closeRc == 0)
+            }
+
+            val finalReason = synchronized(touchGrabStateLock) {
+                if (tgReleaseReason.isBlank()) {
+                    tgReleaseReason = if (loopError.isNotBlank()) "error" else "selesai_5_detik"
+                }
+                tgReleaseReason
+            }
+
+            val finalSuccess = grabSuccess && loopError.isBlank() && restored
+            val combinedErr = buildString {
+                if (loopError.isNotBlank()) append(loopError)
+                if (grabSuccess && ungrabRc != 0) {
+                    if (isNotEmpty()) append(" | ")
+                    append("Gagal ungrab EVIOCGRAB(0): ${TouchGrabNative.nativeStrError(ungrabRc)} (errno=${-ungrabRc})")
+                }
+                if (closeRc != 0) {
+                    if (isNotEmpty()) append(" | ")
+                    append("Gagal close(fd): ${TouchGrabNative.nativeStrError(closeRc)} (errno=${-closeRc})")
+                }
+            }
+
+            synchronized(touchGrabStateLock) {
+                tgRunning = false
+                tgCompleted = true
+                tgSuccess = finalSuccess
+                tgUngrabRc = ungrabRc
+                tgCloseRc = closeRc
+                tgScreenRestored = restored
+                tgTotalEvents = totalEvents
+                tgSynEvents = synEvents
+                tgAbsEvents = absEvents
+                tgKeyEvents = keyEvents
+                tgEndElapsedMs = SystemClock.elapsedRealtime()
+                tgErrorMessage = combinedErr
+            }
+
+            appendTouchGrabLog(
+                "Ringkasan UserService: berhasil=$finalSuccess | alasan=$finalReason | " +
+                    "totalEvent=$totalEvents (SYN=$synEvents, ABS=$absEvents, KEY=$keyEvents) | " +
+                    "layarKembaliNormal=$restored"
+            )
+        }
+    }
+
+    private fun runTouchGrabWithHiddenApiFallback(
+        sessionId: Long,
+        stopFlag: AtomicBoolean,
+        durationMs: Long,
+        candidate: TouchCandidate
+    ) {
+        val methodDesc = "Fallback HiddenApiBypass android.system.Os.ioctlInt(0x40044590, Int32Ref) + Os.close(fd)"
+        synchronized(touchGrabStateLock) {
+            tgIoctlMethod = methodDesc
+        }
+        appendTouchGrabLog("Cara ioctl yang dipakai: $methodDesc")
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            try {
+                HiddenApiBypass.addHiddenApiExemptions("")
+                appendTouchGrabLog("HiddenApiBypass.addHiddenApiExemptions(\"\") berhasil di proses UserService.")
+            } catch (t: Throwable) {
+                appendTouchGrabLog("HiddenApiBypass gagal: ${t.message}")
+            }
+        }
+
+        val ioctlIntMethod: Method
+        val int32RefCtor: Constructor<*>
+        try {
+            val int32RefClass = Class.forName("android.system.Int32Ref")
+            int32RefCtor = int32RefClass.getDeclaredConstructor(Int::class.javaPrimitiveType).apply {
+                isAccessible = true
+            }
+            ioctlIntMethod = Os::class.java.getDeclaredMethod(
+                "ioctlInt",
+                FileDescriptor::class.java,
+                Int::class.javaPrimitiveType,
+                int32RefClass
+            ).apply {
+                isAccessible = true
+            }
+        } catch (t: Throwable) {
+            synchronized(touchGrabStateLock) {
+                tgRunning = false
+                tgCompleted = true
+                tgSuccess = false
+                tgScreenRestored = true
+                tgEndElapsedMs = SystemClock.elapsedRealtime()
+                tgReleaseReason = "ioctl_tidak_tersedia"
+                tgErrorMessage = "JNI gagal dimuat (${TouchGrabNative.loadDetail}) dan Os.ioctlInt tidak tersedia: ${t.message}"
+            }
+            appendTouchGrabLog("GAGAL refleksi Os.ioctlInt: ${t.message}")
+            return
+        }
+
+        val fd: FileDescriptor
+        try {
+            fd = Os.open(candidate.path, OsConstants.O_RDONLY or OsConstants.O_NONBLOCK, 0)
+        } catch (e: ErrnoException) {
+            synchronized(touchGrabStateLock) {
+                tgRunning = false
+                tgCompleted = true
+                tgSuccess = false
+                tgScreenRestored = true
+                tgEndElapsedMs = SystemClock.elapsedRealtime()
+                tgReleaseReason = "gagal_open"
+                tgErrorMessage = "Gagal Os.open(${candidate.path}): errno=${e.errno} (${e.message})"
+            }
+            appendTouchGrabLog("GAGAL Os.open(${candidate.path}): errno=${e.errno} (${e.message})")
+            return
+        }
+
+        var grabSuccess = false
+        var ungrabRc = -1
+        var closeRc = -1
+        var loopError = ""
+        var totalEvents = 0L
+        var synEvents = 0L
+        var absEvents = 0L
+        var keyEvents = 0L
+        val eventStructSize = if (Process.is64Bit()) 24 else 16
+        val readBuf = ByteArray(eventStructSize * 64)
+        val bb = ByteBuffer.wrap(readBuf).order(ByteOrder.LITTLE_ENDIAN)
+        val pollFds = arrayOf(StructPollfd().apply {
+            this.fd = fd
+            this.events = OsConstants.POLLIN.toShort()
+        })
+
+        try {
+            try {
+                val argOne = int32RefCtor.newInstance(1)
+                ioctlIntMethod.invoke(null, fd, TouchGrabNative.EVIOCGRAB_CMD, argOne)
+                grabSuccess = true
+                synchronized(touchGrabStateLock) {
+                    tgGrabRc = 0
+                }
+            } catch (t: Throwable) {
+                val cause = t.cause ?: t
+                val errnoVal = (cause as? ErrnoException)?.errno ?: -1
+                synchronized(touchGrabStateLock) {
+                    tgGrabRc = -errnoVal
+                }
+                loopError = "Gagal Os.ioctlInt EVIOCGRAB(1): ${cause.javaClass.simpleName}: ${cause.message}"
+                appendTouchGrabLog("GAGAL Os.ioctlInt EVIOCGRAB(1): $loopError")
+                return
+            }
+
+            val startMs = SystemClock.elapsedRealtime()
+            val deadlineMs = startMs + durationMs
+            synchronized(touchGrabStateLock) {
+                tgStartElapsedMs = startMs
+            }
+            appendTouchGrabLog(
+                "Os.ioctlInt(EVIOCGRAB, 1) BERHASIL! Mengunci layar selama ${durationMs / 1000.0} detik..."
+            )
+
+            var nextSecReport = 1
+            while (!stopFlag.get() && sessionId == touchGrabSessionId) {
+                val now = SystemClock.elapsedRealtime()
+                if (now >= deadlineMs) {
+                    synchronized(touchGrabStateLock) {
+                        if (tgReleaseReason.isBlank()) tgReleaseReason = "selesai_5_detik"
+                    }
+                    break
+                }
+                val rem = (deadlineMs - now).coerceAtLeast(1L)
+                val pollMs = minOf(30L, rem).toInt()
+                try {
+                    pollFds[0].revents = 0
+                    val prc = Os.poll(pollFds, pollMs)
+                    if (prc > 0 && (pollFds[0].revents.toInt() and OsConstants.POLLIN) != 0) {
+                        while (true) {
+                            val n = try {
+                                Os.read(fd, readBuf, 0, readBuf.size)
+                            } catch (e: ErrnoException) {
+                                if (e.errno == OsConstants.EAGAIN || e.errno == OsConstants.EINTR) 0 else throw e
+                            }
+                            if (n <= 0) break
+                            val count = n / eventStructSize
+                            val typeOffset = if (eventStructSize == 24) 16 else 8
+                            for (i in 0 until count) {
+                                val base = i * eventStructSize
+                                val type = bb.getShort(base + typeOffset).toInt() and 0xFFFF
+                                val code = bb.getShort(base + typeOffset + 2).toInt() and 0xFFFF
+                                totalEvents++
+                                if (type == 0 && code == 0) synEvents++
+                                else if (type == 3) absEvents++
+                                else if (type == 1) keyEvents++
+                            }
+                            synchronized(touchGrabStateLock) {
+                                tgTotalEvents = totalEvents
+                                tgSynEvents = synEvents
+                                tgAbsEvents = absEvents
+                                tgKeyEvents = keyEvents
+                            }
+                            if (n < readBuf.size) break
+                        }
+                    }
+                } catch (e: ErrnoException) {
+                    if (e.errno != OsConstants.EINTR) {
+                        loopError = "Error Os.poll/Os.read: errno=${e.errno} (${e.message})"
+                        appendTouchGrabLog(loopError)
+                        break
+                    }
+                }
+
+                val elapsedSec = ((SystemClock.elapsedRealtime() - startMs) / 1000L).toInt()
+                if (elapsedSec >= nextSecReport && nextSecReport <= 5) {
+                    appendTouchGrabLog(
+                        "Detik ke-$nextSecReport terkunci: terbaca total=$totalEvents event " +
+                            "(SYN=$synEvents, ABS=$absEvents, KEY=$keyEvents)"
+                    )
+                    nextSecReport++
+                }
+            }
+        } finally {
+            if (grabSuccess) {
+                try {
+                    val argZero = int32RefCtor.newInstance(0)
+                    ioctlIntMethod.invoke(null, fd, TouchGrabNative.EVIOCGRAB_CMD, argZero)
+                    ungrabRc = 0
+                    appendTouchGrabLog("Os.ioctlInt(EVIOCGRAB, Int32Ref(0)) -> OK (0)")
+                } catch (t: Throwable) {
+                    val cause = t.cause ?: t
+                    val errnoVal = (cause as? ErrnoException)?.errno ?: 1
+                    ungrabRc = -errnoVal
+                    appendTouchGrabLog(
+                        "Catatan Os.ioctlInt(EVIOCGRAB, Int32Ref(0)): ${cause.message} " +
+                            "(Os.ioctlInt mengirim pointer &arg bukan NULL; kunci tetap dilepas oleh Os.close(fd))."
+                    )
+                }
+            }
+            try {
+                Os.close(fd)
+                closeRc = 0
+                appendTouchGrabLog("Os.close(fd) -> OK (0) (kernel evdev_release melepas grab).")
+            } catch (e: ErrnoException) {
+                closeRc = -e.errno
+                appendTouchGrabLog("GAGAL Os.close(fd): errno=${e.errno} (${e.message})")
+            }
+
+            val restored = closeRc == 0
+            val finalReason = synchronized(touchGrabStateLock) {
+                if (tgReleaseReason.isBlank()) {
+                    tgReleaseReason = if (loopError.isNotBlank()) "error" else "selesai_5_detik"
+                }
+                tgReleaseReason
+            }
+            synchronized(touchGrabStateLock) {
+                tgRunning = false
+                tgCompleted = true
+                tgSuccess = grabSuccess && loopError.isBlank() && restored
+                tgUngrabRc = ungrabRc
+                tgCloseRc = closeRc
+                tgScreenRestored = restored
+                tgTotalEvents = totalEvents
+                tgSynEvents = synEvents
+                tgAbsEvents = absEvents
+                tgKeyEvents = keyEvents
+                tgEndElapsedMs = SystemClock.elapsedRealtime()
+                tgErrorMessage = loopError
+            }
+            appendTouchGrabLog(
+                "Ringkasan UserService (fallback): berhasil=${grabSuccess && loopError.isBlank() && restored} | " +
+                    "alasan=$finalReason | totalEvent=$totalEvents | layarKembaliNormal=$restored"
+            )
+        }
+    }
+
+    private fun findTouchscreenCandidate(): TouchCandidate? {
+        val probeOut = runGeteventLpDirect()
+        if (!probeOut.isNullOrBlank()) {
+            val candidates = parseGeteventLpOutput(probeOut)
+            val chosen = candidates.firstOrNull { it.isGcore && it.isMultitouch }
+                ?: candidates.firstOrNull { it.isGcore }
+                ?: candidates.firstOrNull { it.isMultitouch && it.hasDirectProp }
+                ?: candidates.firstOrNull { it.isMultitouch }
+            if (chosen != null) return chosen
+        }
+
+        // Fallback baca nama dari /sys/class/input/event*/device/name
+        val inputDir = File("/sys/class/input")
+        val sysCandidates = ArrayList<TouchCandidate>()
+        val entries = inputDir.listFiles() ?: return null
+        for (entry in entries) {
+            val name = entry.name
+            if (!name.startsWith("event")) continue
+            val nameFile = File(entry, "device/name")
+            val devName = try {
+                if (nameFile.exists() && nameFile.canRead()) nameFile.readText().trim() else ""
+            } catch (_: Throwable) {
+                ""
+            }
+            if (devName.isNotBlank()) {
+                sysCandidates.add(
+                    TouchCandidate(
+                        path = "/dev/input/$name",
+                        name = devName,
+                        hasMtX = false,
+                        hasMtY = false,
+                        hasDirectProp = false
+                    )
+                )
+            }
+        }
+        return sysCandidates.firstOrNull { it.isGcore }
+            ?: sysCandidates.firstOrNull {
+                val lower = it.name.lowercase()
+                lower.contains("touch") || lower.contains("ts") || lower.contains("fts") ||
+                    lower.contains("goodix") || lower.contains("synaptics") ||
+                    lower.contains("novatek") || lower.contains("ilitek")
+            }
+    }
+
+    private fun runGeteventLpDirect(): String? {
+        for (bin in listOf("/system/bin/getevent", "getevent")) {
+            var proc: java.lang.Process? = null
+            try {
+                proc = ProcessBuilder(bin, "-lp").redirectErrorStream(false).start()
+                val out = BufferedReader(InputStreamReader(proc.inputStream, StandardCharsets.UTF_8)).use {
+                    it.readText()
+                }
+                proc.waitFor()
+                if (out.isNotBlank()) return out
+            } catch (t: Throwable) {
+                appendTouchGrabLog("$bin -lp gagal: ${t.message}")
+            } finally {
+                try { proc?.destroy() } catch (_: Throwable) {}
+            }
+        }
+        return null
+    }
+
+    private fun parseGeteventLpOutput(output: String): List<TouchCandidate> {
+        val list = ArrayList<TouchCandidate>()
+        var currentPath: String? = null
+        var currentName = ""
+        var hasMtX = false
+        var hasMtY = false
+        var hasDirect = false
+
+        fun flush() {
+            val path = currentPath ?: return
+            list.add(TouchCandidate(path, currentName, hasMtX, hasMtY, hasDirect))
+        }
+
+        for (raw in output.lineSequence()) {
+            val line = raw.trim()
+            if (line.startsWith("add device ")) {
+                flush()
+                val colonIdx = line.indexOf(':')
+                currentPath = if (colonIdx >= 0) line.substring(colonIdx + 1).trim() else null
+                currentName = ""
+                hasMtX = false
+                hasMtY = false
+                hasDirect = false
+            } else if (currentPath != null) {
+                when {
+                    line.startsWith("name:") -> {
+                        currentName = line.substringAfter("name:").trim().trim('"')
+                    }
+                    line.contains("ABS_MT_POSITION_X") || line.contains(" 0035 ") -> {
+                        hasMtX = true
+                    }
+                    line.contains("ABS_MT_POSITION_Y") || line.contains(" 0036 ") -> {
+                        hasMtY = true
+                    }
+                    line.contains("INPUT_PROP_DIRECT") || line.contains("DIRECT") -> {
+                        hasDirect = true
+                    }
+                }
+            }
+        }
+        flush()
+        return list
     }
 }

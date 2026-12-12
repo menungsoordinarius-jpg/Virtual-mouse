@@ -33,4 +33,5 @@
 -keep class com.sanny.pointertest.TouchInputDeviceInfo { *; }
 -keep class com.sanny.pointertest.RawTouchGestureProcessor { *; }
 -keep class com.sanny.pointertest.RawTouchGestureProcessor$** { *; }
+-keep class com.sanny.pointertest.TouchGrabNative { *; }
 -keep class rikka.shizuku.Shizuku { *; }
