@@ -383,6 +383,9 @@ class DeveloperToolsActivity : AppCompatActivity() {
         binding.btnTestTouchGrab5s.setOnClickListener {
             TouchGrabTestManager.start5SecondTest(this)
         }
+        binding.btnTestTouchGrab10s.setOnClickListener {
+            TouchGrabTestManager.start10SecondStreamTest(this)
+        }
 
         lifecycleScope.launch {
             TouchGrabTestManager.uiState.collect { state ->
@@ -401,35 +404,77 @@ class DeveloperToolsActivity : AppCompatActivity() {
                 )
                 binding.btnTestTouchGrab5s.isEnabled = true
                 binding.btnTestTouchGrab5s.text = getString(R.string.touch_grab_btn_start)
+                binding.btnTestTouchGrab10s.isEnabled = true
+                binding.btnTestTouchGrab10s.text = getString(R.string.touch_grab_btn_start_10s)
                 binding.tvTouchGrabResult.text =
-                    "Status: Siap diuji.\nTekan tombol di atas lalu sentuh layar selama 5 detik untuk menguji apakah sentuhan tertahan."
+                    "Status: Siap diuji.\nTekan tombol 5 detik atau 10 detik di atas lalu ketuk/geser 1-3 jari di layar."
             }
 
             TouchGrabPhase.RUNNING -> {
-                binding.tvTouchGrabStatusBadge.text = getString(R.string.touch_grab_status_running)
+                binding.tvTouchGrabStatusBadge.text = getString(
+                    if (state.isStreamMode) R.string.touch_grab_status_running_10s else R.string.touch_grab_status_running
+                )
                 binding.tvTouchGrabStatusBadge.setBackgroundResource(R.drawable.bg_status_badge_warn)
                 binding.tvTouchGrabStatusBadge.setTextColor(
                     ContextCompat.getColor(this, R.color.oneui_chip_warn_text)
                 )
                 binding.btnTestTouchGrab5s.isEnabled = false
-                binding.btnTestTouchGrab5s.text = String.format(
-                    Locale.US,
-                    getString(R.string.touch_grab_btn_running),
-                    state.remainingMs / 1000.0
-                )
+                binding.btnTestTouchGrab10s.isEnabled = false
+                if (state.isStreamMode) {
+                    binding.btnTestTouchGrab5s.text = getString(R.string.touch_grab_btn_start)
+                    binding.btnTestTouchGrab10s.text = String.format(
+                        Locale.US,
+                        getString(R.string.touch_grab_btn_running_10s),
+                        state.remainingMs / 1000.0
+                    )
+                } else {
+                    binding.btnTestTouchGrab5s.text = String.format(
+                        Locale.US,
+                        getString(R.string.touch_grab_btn_running),
+                        state.remainingMs / 1000.0
+                    )
+                    binding.btnTestTouchGrab10s.text = getString(R.string.touch_grab_btn_start_10s)
+                }
+
                 val deviceLabel = if (state.devicePath.isNotBlank()) {
                     "${state.devicePath} (${state.deviceName.ifBlank { "-" }})"
                 } else {
                     "Mencari /dev/input/eventN..."
                 }
                 binding.tvTouchGrabResult.text = buildString {
-                    appendLine("Status: ${if (state.isLockedNow) "LAYAR TERKUNCI (EVIOCGRAB=1)" else "Menyiapkan UserService..."}")
-                    appendLine("Perangkat: $deviceLabel")
-                    if (state.ioctlMethod.isNotBlank()) {
-                        appendLine("Cara ioctl: ${state.ioctlMethod}")
+                    if (state.isStreamMode) {
+                        appendLine("Status: ${if (state.isLockedNow) "LAYAR TERKUNCI 10 DETIK (EVIOCGRAB=1)" else "Menyiapkan UserService..."}")
+                        appendLine("Perangkat: $deviceLabel")
+                        if (state.ioctlMethod.isNotBlank()) {
+                            appendLine("Cara ioctl: ${state.ioctlMethod}")
+                        }
+                        appendLine("Jumlah event: ${state.totalEvents} (SYN=${state.synEvents})")
+                        appendLine(
+                            String.format(
+                                Locale.US,
+                                "Kecepatan event: %d/detik (rata-rata=%.1f/dtk, puncak=%d/dtk)",
+                                state.eventsPerSec,
+                                state.avgEventsPerSec,
+                                state.peakEventsPerSec
+                            )
+                        )
+                        appendLine(
+                            "Jumlah jari terdeteksi: aktif=${state.activeFingerCount} | maks=${state.maxSimultaneousFingers} | " +
+                                "total turun=${state.totalDownCount} | slot=${state.distinctSlotsCount} | tid=${state.distinctTrackingIdsCount}"
+                        )
+                        appendLine("Posisi terakhir: ${state.lastEventLabel.ifBlank { "-" }}")
+                        appendLine("Per slot: ${state.perSlotSummary.ifBlank { "-" }}")
+                        appendLine("Multi-sentuh (2-3 jari): ${state.multiTouchSummary}")
+                        append("Sentuhan tembus ke UI Android saat dikunci: ${state.androidTouchesDuringLock}")
+                    } else {
+                        appendLine("Status: ${if (state.isLockedNow) "LAYAR TERKUNCI (EVIOCGRAB=1)" else "Menyiapkan UserService..."}")
+                        appendLine("Perangkat: $deviceLabel")
+                        if (state.ioctlMethod.isNotBlank()) {
+                            appendLine("Cara ioctl: ${state.ioctlMethod}")
+                        }
+                        appendLine("Event mentah terbaca UserService: ${state.totalEvents} (SYN=${state.synEvents}, ABS=${state.absEvents}, KEY=${state.keyEvents})")
+                        append("Sentuhan tembus ke UI Android saat dikunci: ${state.androidTouchesDuringLock}")
                     }
-                    appendLine("Event mentah terbaca UserService: ${state.totalEvents} (SYN=${state.synEvents}, ABS=${state.absEvents}, KEY=${state.keyEvents})")
-                    append("Sentuhan tembus ke UI Android saat dikunci: ${state.androidTouchesDuringLock}")
                 }
             }
 
@@ -463,6 +508,8 @@ class DeveloperToolsActivity : AppCompatActivity() {
                 )
                 binding.btnTestTouchGrab5s.isEnabled = true
                 binding.btnTestTouchGrab5s.text = getString(R.string.touch_grab_btn_start)
+                binding.btnTestTouchGrab10s.isEnabled = true
+                binding.btnTestTouchGrab10s.text = getString(R.string.touch_grab_btn_start_10s)
 
                 val resultLabel = when (state.phase) {
                     TouchGrabPhase.SUCCESS -> "BERHASIL"
@@ -484,7 +531,26 @@ class DeveloperToolsActivity : AppCompatActivity() {
                     if (state.ioctlMethod.isNotBlank()) {
                         appendLine("Cara ioctl: ${state.ioctlMethod}")
                     }
-                    appendLine("Event terbaca selama kunci: ${state.totalEvents} (SYN=${state.synEvents}, ABS=${state.absEvents}, KEY=${state.keyEvents})")
+                    if (state.isStreamMode) {
+                        appendLine("Jumlah event: ${state.totalEvents} (SYN=${state.synEvents}, ABS=${state.absEvents}, KEY=${state.keyEvents})")
+                        appendLine(
+                            String.format(
+                                Locale.US,
+                                "Kecepatan event: rata-rata=%.1f event/detik | puncak=%d event/detik",
+                                state.avgEventsPerSec,
+                                state.peakEventsPerSec
+                            )
+                        )
+                        appendLine(
+                            "Jumlah jari terdeteksi: maks bersamaan=${state.maxSimultaneousFingers} | " +
+                                "turun=${state.totalDownCount} | slot unik=${state.distinctSlotsCount} | tid unik=${state.distinctTrackingIdsCount}"
+                        )
+                        appendLine("Posisi terakhir: ${state.lastEventLabel.ifBlank { "-" }}")
+                        appendLine("Ringkasan per slot: ${state.perSlotSummary.ifBlank { "-" }}")
+                        appendLine("Multi-sentuh (2-3 jari) terpisah: ${state.multiTouchSummary}")
+                    } else {
+                        appendLine("Event terbaca selama kunci: ${state.totalEvents} (SYN=${state.synEvents}, ABS=${state.absEvents}, KEY=${state.keyEvents})")
+                    }
                     appendLine("Sentuhan tembus ke UI saat dikunci: ${state.androidTouchesDuringLock}")
                     appendLine("Pesan error: ${state.errorMessage.ifBlank { "Tidak ada" }}")
                     append("Layar kembali normal: $screenNormalLabel")

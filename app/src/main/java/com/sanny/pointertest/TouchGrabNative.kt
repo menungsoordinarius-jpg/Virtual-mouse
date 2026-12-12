@@ -162,4 +162,12 @@ object TouchGrabNative {
     external fun nativeCloseFd(fd: Int): Int
     external fun nativeGetDeviceName(fd: Int): String?
     external fun nativeStrError(errNum: Int): String
+    external fun nativePollAndReadRawEvents(
+        fd: Int,
+        timeoutMs: Int,
+        outTypes: IntArray,
+        outCodes: IntArray,
+        outValues: IntArray,
+        maxEvents: Int
+    ): Int
 }

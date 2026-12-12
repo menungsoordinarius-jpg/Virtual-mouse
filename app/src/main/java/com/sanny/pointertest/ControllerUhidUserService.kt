@@ -164,6 +164,7 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
     private var touchGrabWorkerThread: Thread? = null
     private var touchGrabDeathToken: IBinder? = null
     private var touchGrabDeathRecipient: IBinder.DeathRecipient? = null
+    private var activeTouchGrabCallback: ITouchGrabEventCallback? = null
 
     private var tgRunning: Boolean = false
     private var tgCompleted: Boolean = false
@@ -364,7 +365,23 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
     override fun getLastError(): String = lastErrorMessage
 
     override fun startTouchGrabTest(clientToken: IBinder?, durationMs: Long): Boolean {
-        val safeDurationMs = durationMs.coerceIn(1000L, 10_000L)
+        return startTouchGrabSessionInternal(clientToken, durationMs, null)
+    }
+
+    override fun startTouchGrabStreamTest(
+        clientToken: IBinder?,
+        durationMs: Long,
+        callback: ITouchGrabEventCallback?
+    ): Boolean {
+        return startTouchGrabSessionInternal(clientToken, durationMs, callback)
+    }
+
+    private fun startTouchGrabSessionInternal(
+        clientToken: IBinder?,
+        durationMs: Long,
+        callback: ITouchGrabEventCallback?
+    ): Boolean {
+        val safeDurationMs = durationMs.coerceIn(1000L, 15_000L)
         stopTouchGrabTestInternal("restart_tes_baru")
 
         val stopFlag = AtomicBoolean(false)
@@ -372,6 +389,7 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
         synchronized(touchGrabLifecycleLock) {
             sessionId = ++touchGrabSessionId
             touchGrabStopFlag = stopFlag
+            activeTouchGrabCallback = callback
         }
 
         synchronized(touchGrabStateLock) {
@@ -421,7 +439,7 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
         }
 
         val worker = Thread({
-            runTouchGrabTestSession(sessionId, stopFlag, safeDurationMs)
+            runTouchGrabTestSession(sessionId, stopFlag, safeDurationMs, callback)
         }, "TouchGrabTestWorker").apply {
             isDaemon = true
         }
@@ -431,6 +449,9 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
                 touchGrabWorkerThread = worker
                 worker.start()
                 return true
+            }
+            if (activeTouchGrabCallback === callback) {
+                activeTouchGrabCallback = null
             }
         }
         return false
@@ -668,6 +689,192 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
         val isMultitouch: Boolean get() = hasMtX && hasMtY
     }
 
+    private class RawTouchStreamParser {
+        companion object {
+            const val MAX_SLOTS = 32
+            private const val EV_SYN = 0
+            private const val EV_KEY = 1
+            private const val EV_ABS = 3
+            private const val SYN_REPORT = 0
+            private const val BTN_TOUCH = 0x14a
+            private const val ABS_X = 0x00
+            private const val ABS_Y = 0x01
+            private const val ABS_MT_SLOT = 0x2f
+            private const val ABS_MT_POSITION_X = 0x35
+            private const val ABS_MT_POSITION_Y = 0x36
+            private const val ABS_MT_TRACKING_ID = 0x39
+            const val ACTION_MOVE = 0
+            const val ACTION_DOWN = 1
+            const val ACTION_UP = 2
+        }
+
+        private var currentSlot = 0
+        private var sawMtEvents = false
+        private val slotActive = BooleanArray(MAX_SLOTS)
+        private val slotTrackingId = IntArray(MAX_SLOTS) { -1 }
+        private val slotX = IntArray(MAX_SLOTS)
+        private val slotY = IntArray(MAX_SLOTS)
+        private val slotDirty = BooleanArray(MAX_SLOTS)
+        private val slotPendingAction = IntArray(MAX_SLOTS)
+
+        private val batchSlots = ArrayList<Int>(16)
+        private val batchTrackingIds = ArrayList<Int>(16)
+        private val batchPosX = ArrayList<Int>(16)
+        private val batchPosY = ArrayList<Int>(16)
+        private val batchActions = ArrayList<Int>(16)
+
+        var batchRawEvents: Int = 0
+            private set
+        var batchSynFrames: Int = 0
+            private set
+        var batchAbsEvents: Int = 0
+            private set
+        var batchKeyEvents: Int = 0
+            private set
+
+        fun resetBatch() {
+            batchRawEvents = 0
+            batchSynFrames = 0
+            batchAbsEvents = 0
+            batchKeyEvents = 0
+            batchSlots.clear()
+            batchTrackingIds.clear()
+            batchPosX.clear()
+            batchPosY.clear()
+            batchActions.clear()
+        }
+
+        fun feed(type: Int, code: Int, value: Int) {
+            batchRawEvents++
+            when (type) {
+                EV_ABS -> {
+                    batchAbsEvents++
+                    when (code) {
+                        ABS_MT_SLOT -> {
+                            sawMtEvents = true
+                            if (value in 0 until MAX_SLOTS) {
+                                currentSlot = value
+                            }
+                        }
+                        ABS_MT_TRACKING_ID -> {
+                            sawMtEvents = true
+                            val s = currentSlot
+                            if (value < 0) {
+                                slotPendingAction[s] = ACTION_UP
+                                slotDirty[s] = true
+                            } else {
+                                slotActive[s] = true
+                                slotTrackingId[s] = value
+                                slotPendingAction[s] = ACTION_DOWN
+                                slotDirty[s] = true
+                            }
+                        }
+                        ABS_MT_POSITION_X -> {
+                            sawMtEvents = true
+                            val s = currentSlot
+                            slotX[s] = value
+                            if (!slotActive[s] && slotPendingAction[s] != ACTION_UP) {
+                                slotActive[s] = true
+                                if (slotTrackingId[s] < 0) slotTrackingId[s] = s
+                                slotPendingAction[s] = ACTION_DOWN
+                            }
+                            slotDirty[s] = true
+                        }
+                        ABS_MT_POSITION_Y -> {
+                            sawMtEvents = true
+                            val s = currentSlot
+                            slotY[s] = value
+                            if (!slotActive[s] && slotPendingAction[s] != ACTION_UP) {
+                                slotActive[s] = true
+                                if (slotTrackingId[s] < 0) slotTrackingId[s] = s
+                                slotPendingAction[s] = ACTION_DOWN
+                            }
+                            slotDirty[s] = true
+                        }
+                        ABS_X -> {
+                            if (!sawMtEvents) {
+                                slotX[0] = value
+                                if (slotActive[0]) {
+                                    slotDirty[0] = true
+                                }
+                            }
+                        }
+                        ABS_Y -> {
+                            if (!sawMtEvents) {
+                                slotY[0] = value
+                                if (slotActive[0]) {
+                                    slotDirty[0] = true
+                                }
+                            }
+                        }
+                    }
+                }
+                EV_KEY -> {
+                    batchKeyEvents++
+                    if (code == BTN_TOUCH) {
+                        if (value == 0) {
+                            for (s in 0 until MAX_SLOTS) {
+                                if (slotActive[s] && slotPendingAction[s] != ACTION_UP) {
+                                    slotPendingAction[s] = ACTION_UP
+                                    slotDirty[s] = true
+                                }
+                            }
+                        } else if (value == 1 && !sawMtEvents) {
+                            slotActive[0] = true
+                            slotTrackingId[0] = 0
+                            slotPendingAction[0] = ACTION_DOWN
+                            slotDirty[0] = true
+                        }
+                    }
+                }
+                EV_SYN -> {
+                    if (code == SYN_REPORT) {
+                        batchSynFrames++
+                        for (s in 0 until MAX_SLOTS) {
+                            if (!slotDirty[s]) continue
+                            val act = slotPendingAction[s]
+                            batchSlots.add(s)
+                            batchTrackingIds.add(slotTrackingId[s])
+                            batchPosX.add(slotX[s])
+                            batchPosY.add(slotY[s])
+                            batchActions.add(act)
+                            if (act == ACTION_UP) {
+                                slotActive[s] = false
+                                slotTrackingId[s] = -1
+                            }
+                            slotDirty[s] = false
+                            slotPendingAction[s] = ACTION_MOVE
+                        }
+                    }
+                }
+            }
+        }
+
+        fun emitToCallback(callback: ITouchGrabEventCallback, elapsedMs: Long): Boolean {
+            if (batchRawEvents <= 0 && batchSlots.isEmpty()) return true
+            val slotsArr = IntArray(batchSlots.size) { batchSlots[it] }
+            val tidsArr = IntArray(batchTrackingIds.size) { batchTrackingIds[it] }
+            val xsArr = IntArray(batchPosX.size) { batchPosX[it] }
+            val ysArr = IntArray(batchPosY.size) { batchPosY[it] }
+            val actsArr = IntArray(batchActions.size) { batchActions[it] }
+            return try {
+                callback.onTouchBatch(
+                    batchRawEvents,
+                    batchSynFrames,
+                    slotsArr,
+                    tidsArr,
+                    xsArr,
+                    ysArr,
+                    actsArr,
+                    elapsedMs
+                )
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        }
+    }
+
     private fun appendTouchGrabLog(message: String) {
         synchronized(touchGrabStateLock) {
             tgLogSeq++
@@ -675,6 +882,12 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
             if (tgLogs.size > 120) {
                 tgLogs.removeAt(0)
             }
+        }
+        val cb = synchronized(touchGrabLifecycleLock) { activeTouchGrabCallback }
+        if (cb != null) {
+            try {
+                cb.onTestLog(message)
+            } catch (_: Throwable) {}
         }
     }
 
@@ -713,7 +926,8 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
     private fun runTouchGrabTestSession(
         sessionId: Long,
         stopFlag: AtomicBoolean,
-        durationMs: Long
+        durationMs: Long,
+        callback: ITouchGrabEventCallback?
     ) {
         try {
             appendTouchGrabLog("Memulai pencarian /dev/input/eventN touchscreen (prioritas gcore)...")
@@ -742,9 +956,9 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
             appendTouchGrabLog("Status JNI libtouchgrab.so: ready=$jniReady (${TouchGrabNative.loadDetail})")
 
             if (jniReady) {
-                runTouchGrabWithJni(sessionId, stopFlag, durationMs, candidate)
+                runTouchGrabWithJni(sessionId, stopFlag, durationMs, candidate, callback)
             } else {
-                runTouchGrabWithHiddenApiFallback(sessionId, stopFlag, durationMs, candidate)
+                runTouchGrabWithHiddenApiFallback(sessionId, stopFlag, durationMs, candidate, callback)
             }
         } catch (t: Throwable) {
             synchronized(touchGrabStateLock) {
@@ -757,9 +971,27 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
             }
             appendTouchGrabLog("ERROR tak terduga: ${t.javaClass.simpleName}: ${t.message}")
         } finally {
+            if (callback != null) {
+                var finalSuccess = false
+                var finalReason = ""
+                var finalErr = ""
+                var finalRestored = true
+                synchronized(touchGrabStateLock) {
+                    finalSuccess = tgSuccess
+                    finalReason = tgReleaseReason
+                    finalErr = tgErrorMessage
+                    finalRestored = tgScreenRestored
+                }
+                try {
+                    callback.onTestCompleted(finalSuccess, finalReason, finalErr, finalRestored)
+                } catch (_: Throwable) {}
+            }
             synchronized(touchGrabLifecycleLock) {
                 if (touchGrabWorkerThread === Thread.currentThread()) {
                     touchGrabWorkerThread = null
+                }
+                if (activeTouchGrabCallback === callback) {
+                    activeTouchGrabCallback = null
                 }
                 unlinkDeathRecipientLocked()
             }
@@ -770,7 +1002,8 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
         sessionId: Long,
         stopFlag: AtomicBoolean,
         durationMs: Long,
-        candidate: TouchCandidate
+        candidate: TouchCandidate,
+        callback: ITouchGrabEventCallback?
     ) {
         val methodDesc = "JNI native ioctl(fd, 0x40044590, 1/0) [${TouchGrabNative.loadDetail}]"
         synchronized(touchGrabStateLock) {
@@ -802,6 +1035,9 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
             appendTouchGrabLog("Konfirmasi EVIOCGNAME: \"$kernelName\" (fd=$fd)")
         }
 
+        val completedReason = "selesai_${(durationMs / 1000L).coerceAtLeast(1L)}_detik"
+        val totalSeconds = (durationMs / 1000L).toInt().coerceAtLeast(1)
+
         var grabSuccess = false
         var ungrabRc = -1
         var closeRc = -1
@@ -831,50 +1067,110 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
             }
             appendTouchGrabLog(
                 "EVIOCGRAB(0x40044590, arg=1) BERHASIL! Layar dikunci selama ${durationMs / 1000.0} detik. " +
-                    "UserService membaca event sentuh sendiri..."
+                    if (callback != null) {
+                        "UserService mengirim event sentuh mentah lewat callback..."
+                    } else {
+                        "UserService membaca event sentuh sendiri..."
+                    }
             )
+            if (callback != null) {
+                try {
+                    callback.onTouchBatch(
+                        0,
+                        0,
+                        IntArray(0),
+                        IntArray(0),
+                        IntArray(0),
+                        IntArray(0),
+                        IntArray(0),
+                        0L
+                    )
+                } catch (_: Throwable) {}
+            }
 
-            val batchStats = LongArray(4)
+            val batchStats = if (callback == null) LongArray(4) else null
+            val rawCap = 256
+            val rawTypes = if (callback != null) IntArray(rawCap) else null
+            val rawCodes = if (callback != null) IntArray(rawCap) else null
+            val rawValues = if (callback != null) IntArray(rawCap) else null
+            val parser = if (callback != null) RawTouchStreamParser() else null
+
             var nextSecReport = 1
             while (!stopFlag.get() && sessionId == touchGrabSessionId) {
                 val now = SystemClock.elapsedRealtime()
                 if (now >= deadlineMs) {
                     synchronized(touchGrabStateLock) {
                         if (tgReleaseReason.isBlank()) {
-                            tgReleaseReason = "selesai_5_detik"
+                            tgReleaseReason = completedReason
                         }
                     }
                     break
                 }
                 val rem = (deadlineMs - now).coerceAtLeast(1L)
-                val pollMs = minOf(30L, rem).toInt()
-                val rc = TouchGrabNative.nativePollAndReadEvents(fd, pollMs, batchStats)
-                if (rc < 0) {
-                    val errStr = "${TouchGrabNative.nativeStrError(rc)} (errno=${-rc})"
-                    loopError = "Error membaca event dari ${candidate.path}: $errStr"
-                    appendTouchGrabLog("ERROR read/poll: $errStr")
-                    break
-                }
-                if (rc > 0) {
-                    totalEvents += batchStats[0]
-                    synEvents += batchStats[1]
-                    absEvents += batchStats[2]
-                    keyEvents += batchStats[3]
-                    synchronized(touchGrabStateLock) {
-                        tgTotalEvents = totalEvents
-                        tgSynEvents = synEvents
-                        tgAbsEvents = absEvents
-                        tgKeyEvents = keyEvents
-                    }
-                }
+                val pollMs = minOf(if (callback != null) 16L else 30L, rem).toInt()
 
-                val elapsedSec = ((SystemClock.elapsedRealtime() - startMs) / 1000L).toInt()
-                if (elapsedSec >= nextSecReport && nextSecReport <= 5) {
-                    appendTouchGrabLog(
-                        "Detik ke-$nextSecReport terkunci: terbaca total=$totalEvents event " +
-                            "(SYN=$synEvents, ABS=$absEvents, KEY=$keyEvents)"
+                if (callback != null && parser != null && rawTypes != null && rawCodes != null && rawValues != null) {
+                    val count = TouchGrabNative.nativePollAndReadRawEvents(
+                        fd, pollMs, rawTypes, rawCodes, rawValues, rawCap
                     )
-                    nextSecReport++
+                    if (count < 0) {
+                        val errStr = "${TouchGrabNative.nativeStrError(count)} (errno=${-count})"
+                        loopError = "Error membaca event mentah dari ${candidate.path}: $errStr"
+                        appendTouchGrabLog("ERROR read/poll: $errStr")
+                        break
+                    }
+                    if (count > 0) {
+                        parser.resetBatch()
+                        for (i in 0 until count) {
+                            parser.feed(rawTypes[i], rawCodes[i], rawValues[i])
+                        }
+                        totalEvents += parser.batchRawEvents
+                        synEvents += parser.batchSynFrames
+                        absEvents += parser.batchAbsEvents
+                        keyEvents += parser.batchKeyEvents
+                        synchronized(touchGrabStateLock) {
+                            tgTotalEvents = totalEvents
+                            tgSynEvents = synEvents
+                            tgAbsEvents = absEvents
+                            tgKeyEvents = keyEvents
+                        }
+                        val elapsedNowMs = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(0L)
+                        if (!parser.emitToCallback(callback, elapsedNowMs)) {
+                            synchronized(touchGrabStateLock) {
+                                if (tgReleaseReason.isBlank()) tgReleaseReason = "callback_terputus"
+                            }
+                            break
+                        }
+                    }
+                } else if (batchStats != null) {
+                    val rc = TouchGrabNative.nativePollAndReadEvents(fd, pollMs, batchStats)
+                    if (rc < 0) {
+                        val errStr = "${TouchGrabNative.nativeStrError(rc)} (errno=${-rc})"
+                        loopError = "Error membaca event dari ${candidate.path}: $errStr"
+                        appendTouchGrabLog("ERROR read/poll: $errStr")
+                        break
+                    }
+                    if (rc > 0) {
+                        totalEvents += batchStats[0]
+                        synEvents += batchStats[1]
+                        absEvents += batchStats[2]
+                        keyEvents += batchStats[3]
+                        synchronized(touchGrabStateLock) {
+                            tgTotalEvents = totalEvents
+                            tgSynEvents = synEvents
+                            tgAbsEvents = absEvents
+                            tgKeyEvents = keyEvents
+                        }
+                    }
+
+                    val elapsedSec = ((SystemClock.elapsedRealtime() - startMs) / 1000L).toInt()
+                    if (elapsedSec >= nextSecReport && nextSecReport <= totalSeconds) {
+                        appendTouchGrabLog(
+                            "Detik ke-$nextSecReport terkunci: terbaca total=$totalEvents event " +
+                                "(SYN=$synEvents, ABS=$absEvents, KEY=$keyEvents)"
+                        )
+                        nextSecReport++
+                    }
                 }
             }
         } finally {
@@ -904,7 +1200,7 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
 
             val finalReason = synchronized(touchGrabStateLock) {
                 if (tgReleaseReason.isBlank()) {
-                    tgReleaseReason = if (loopError.isNotBlank()) "error" else "selesai_5_detik"
+                    tgReleaseReason = if (loopError.isNotBlank()) "error" else completedReason
                 }
                 tgReleaseReason
             }
@@ -949,7 +1245,8 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
         sessionId: Long,
         stopFlag: AtomicBoolean,
         durationMs: Long,
-        candidate: TouchCandidate
+        candidate: TouchCandidate,
+        callback: ITouchGrabEventCallback?
     ) {
         val methodDesc = "Fallback HiddenApiBypass android.system.Os.ioctlInt(0x40044590, Int32Ref) + Os.close(fd)"
         synchronized(touchGrabStateLock) {
@@ -1012,6 +1309,9 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
             return
         }
 
+        val completedReason = "selesai_${(durationMs / 1000L).coerceAtLeast(1L)}_detik"
+        val totalSeconds = (durationMs / 1000L).toInt().coerceAtLeast(1)
+
         var grabSuccess = false
         var ungrabRc = -1
         var closeRc = -1
@@ -1027,6 +1327,7 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
             this.fd = fd
             this.events = OsConstants.POLLIN.toShort()
         })
+        val parser = if (callback != null) RawTouchStreamParser() else null
 
         try {
             try {
@@ -1055,22 +1356,37 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
             appendTouchGrabLog(
                 "Os.ioctlInt(EVIOCGRAB, 1) BERHASIL! Mengunci layar selama ${durationMs / 1000.0} detik..."
             )
+            if (callback != null) {
+                try {
+                    callback.onTouchBatch(
+                        0,
+                        0,
+                        IntArray(0),
+                        IntArray(0),
+                        IntArray(0),
+                        IntArray(0),
+                        IntArray(0),
+                        0L
+                    )
+                } catch (_: Throwable) {}
+            }
 
             var nextSecReport = 1
             while (!stopFlag.get() && sessionId == touchGrabSessionId) {
                 val now = SystemClock.elapsedRealtime()
                 if (now >= deadlineMs) {
                     synchronized(touchGrabStateLock) {
-                        if (tgReleaseReason.isBlank()) tgReleaseReason = "selesai_5_detik"
+                        if (tgReleaseReason.isBlank()) tgReleaseReason = completedReason
                     }
                     break
                 }
                 val rem = (deadlineMs - now).coerceAtLeast(1L)
-                val pollMs = minOf(30L, rem).toInt()
+                val pollMs = minOf(if (callback != null) 16L else 30L, rem).toInt()
                 try {
                     pollFds[0].revents = 0
                     val prc = Os.poll(pollFds, pollMs)
                     if (prc > 0 && (pollFds[0].revents.toInt() and OsConstants.POLLIN) != 0) {
+                        parser?.resetBatch()
                         while (true) {
                             val n = try {
                                 Os.read(fd, readBuf, 0, readBuf.size)
@@ -1084,10 +1400,12 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
                                 val base = i * eventStructSize
                                 val type = bb.getShort(base + typeOffset).toInt() and 0xFFFF
                                 val code = bb.getShort(base + typeOffset + 2).toInt() and 0xFFFF
+                                val value = bb.getInt(base + typeOffset + 4)
                                 totalEvents++
                                 if (type == 0 && code == 0) synEvents++
                                 else if (type == 3) absEvents++
                                 else if (type == 1) keyEvents++
+                                parser?.feed(type, code, value)
                             }
                             synchronized(touchGrabStateLock) {
                                 tgTotalEvents = totalEvents
@@ -1096,6 +1414,15 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
                                 tgKeyEvents = keyEvents
                             }
                             if (n < readBuf.size) break
+                        }
+                        if (callback != null && parser != null) {
+                            val elapsedNowMs = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(0L)
+                            if (!parser.emitToCallback(callback, elapsedNowMs)) {
+                                synchronized(touchGrabStateLock) {
+                                    if (tgReleaseReason.isBlank()) tgReleaseReason = "callback_terputus"
+                                }
+                                break
+                            }
                         }
                     }
                 } catch (e: ErrnoException) {
@@ -1106,13 +1433,15 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
                     }
                 }
 
-                val elapsedSec = ((SystemClock.elapsedRealtime() - startMs) / 1000L).toInt()
-                if (elapsedSec >= nextSecReport && nextSecReport <= 5) {
-                    appendTouchGrabLog(
-                        "Detik ke-$nextSecReport terkunci: terbaca total=$totalEvents event " +
-                            "(SYN=$synEvents, ABS=$absEvents, KEY=$keyEvents)"
-                    )
-                    nextSecReport++
+                if (callback == null) {
+                    val elapsedSec = ((SystemClock.elapsedRealtime() - startMs) / 1000L).toInt()
+                    if (elapsedSec >= nextSecReport && nextSecReport <= totalSeconds) {
+                        appendTouchGrabLog(
+                            "Detik ke-$nextSecReport terkunci: terbaca total=$totalEvents event " +
+                                "(SYN=$synEvents, ABS=$absEvents, KEY=$keyEvents)"
+                        )
+                        nextSecReport++
+                    }
                 }
             }
         } finally {
@@ -1144,7 +1473,7 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
             val restored = closeRc == 0
             val finalReason = synchronized(touchGrabStateLock) {
                 if (tgReleaseReason.isBlank()) {
-                    tgReleaseReason = if (loopError.isNotBlank()) "error" else "selesai_5_detik"
+                    tgReleaseReason = if (loopError.isNotBlank()) "error" else completedReason
                 }
                 tgReleaseReason
             }

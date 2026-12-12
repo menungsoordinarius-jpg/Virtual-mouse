@@ -1,5 +1,7 @@
 package com.sanny.pointertest;
 
+import com.sanny.pointertest.ITouchGrabEventCallback;
+
 interface IControllerUhidService {
     void destroy() = 16777114;
     boolean openKeyboard() = 1;
@@ -13,4 +15,5 @@ interface IControllerUhidService {
     boolean startTouchGrabTest(IBinder clientToken, long durationMs) = 9;
     void stopTouchGrabTest(String reason) = 10;
     String getTouchGrabTestStatus() = 11;
+    boolean startTouchGrabStreamTest(IBinder clientToken, long durationMs, ITouchGrabEventCallback callback) = 12;
 }

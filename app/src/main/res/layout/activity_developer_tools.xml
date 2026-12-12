@@ -270,10 +270,20 @@
                         style="@style/Widget.PointerTest.PillButton"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginBottom="10dp"
+                        android:layout_marginBottom="8dp"
                         android:minHeight="48dp"
                         android:tag="test_touch_grab_5s_button"
                         android:text="@string/touch_grab_btn_start" />
+
+                    <Button
+                        android:id="@+id/btnTestTouchGrab10s"
+                        style="@style/Widget.PointerTest.SecondaryActionButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginBottom="10dp"
+                        android:minHeight="48dp"
+                        android:tag="test_touch_grab_10s_button"
+                        android:text="@string/touch_grab_btn_start_10s" />
 
                     <TextView
                         android:id="@+id/tvTouchGrabResult"

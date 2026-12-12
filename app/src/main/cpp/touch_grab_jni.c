@@ -171,3 +171,94 @@ Java_com_sanny_pointertest_TouchGrabNative_nativeStrError(
     const char *msg = strerror(absErr);
     return (*env)->NewStringUTF(env, msg != NULL ? msg : "Unknown error");
 }
+
+JNIEXPORT jint JNICALL
+Java_com_sanny_pointertest_TouchGrabNative_nativePollAndReadRawEvents(
+        JNIEnv *env,
+        jobject thiz,
+        jint fd,
+        jint timeoutMs,
+        jintArray outTypes,
+        jintArray outCodes,
+        jintArray outValues,
+        jint maxEvents) {
+    (void) thiz;
+    if (fd < 0) {
+        return -EBADF;
+    }
+    if (maxEvents <= 0 || outTypes == NULL || outCodes == NULL || outValues == NULL) {
+        return -EINVAL;
+    }
+    if (maxEvents > 256) {
+        maxEvents = 256;
+    }
+
+    struct pollfd pfd;
+    pfd.fd = (int) fd;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+
+    int prc = poll(&pfd, 1, (int) timeoutMs);
+    if (prc < 0) {
+        int savedErrno = errno;
+        if (savedErrno == EINTR) {
+            return 0;
+        }
+        return (savedErrno > 0) ? -savedErrno : -EIO;
+    }
+
+    if (prc > 0 && (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) {
+        return -ENODEV;
+    }
+
+    if (prc <= 0 || !(pfd.revents & POLLIN)) {
+        return 0;
+    }
+
+    jint typesBuf[256];
+    jint codesBuf[256];
+    jint valuesBuf[256];
+    int totalRead = 0;
+
+    while (totalRead < maxEvents) {
+        int remainingSlots = maxEvents - totalRead;
+        int chunkCap = (remainingSlots < 64) ? remainingSlots : 64;
+        struct input_event events[64];
+        ssize_t bytesToRead = (ssize_t) chunkCap * (ssize_t) sizeof(struct input_event);
+        ssize_t n = read((int) fd, events, (size_t) bytesToRead);
+        if (n < 0) {
+            int savedErrno = errno;
+            if (savedErrno == EAGAIN || savedErrno == EWOULDBLOCK) {
+                break;
+            }
+            if (savedErrno == EINTR) {
+                continue;
+            }
+            if (totalRead > 0) {
+                break;
+            }
+            return (savedErrno > 0) ? -savedErrno : -EIO;
+        }
+        if (n == 0) {
+            break;
+        }
+        int count = (int) ((size_t) n / sizeof(struct input_event));
+        for (int i = 0; i < count && totalRead < maxEvents; i++) {
+            typesBuf[totalRead] = (jint) events[i].type;
+            codesBuf[totalRead] = (jint) events[i].code;
+            valuesBuf[totalRead] = (jint) events[i].value;
+            totalRead++;
+        }
+        if (n < bytesToRead) {
+            break;
+        }
+    }
+
+    if (totalRead > 0) {
+        (*env)->SetIntArrayRegion(env, outTypes, 0, totalRead, typesBuf);
+        (*env)->SetIntArrayRegion(env, outCodes, 0, totalRead, codesBuf);
+        (*env)->SetIntArrayRegion(env, outValues, 0, totalRead, valuesBuf);
+    }
+
+    return totalRead;
+}

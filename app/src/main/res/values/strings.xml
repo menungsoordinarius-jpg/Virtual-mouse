@@ -145,11 +145,14 @@
     <string name="variant_e_desc">E: Perintah shell \'input mouse tap X Y\' via Shizuku.</string>
 
     <string name="section_touch_grab_test">Tes Kelayakan Kunci Layar Sentuh (EVIOCGRAB)</string>
-    <string name="touch_grab_helper">UserService membuka /dev/input/eventN (gcore), mengunci sentuhan selama 5 detik via ioctl EVIOCGRAB (0x40044590, argumen 1), membaca jumlah event sentuh, lalu melepas dengan argumen 0 dan menutup fd. Goyang HP atau tutup aplikasi untuk melepas lebih cepat.</string>
+    <string name="touch_grab_helper">Tahap 1: kunci sentuh 5 detik. Tahap 2: kunci 10 detik sambil mengalirkan event mentah (X/Y, slot, tracking ID, turun/naik) tanpa log per event. Goyang HP atau tutup aplikasi untuk melepas kapan saja.</string>
     <string name="touch_grab_btn_start">Tes kunci sentuh 5 detik</string>
     <string name="touch_grab_btn_running">Layar terkunci (%.1f dtk) — goyang HP untuk lepas</string>
+    <string name="touch_grab_btn_start_10s">Tes kunci sentuh 10 detik, ketuk layar</string>
+    <string name="touch_grab_btn_running_10s">Terkunci (%.1f dtk) — ketuk 1-3 jari / goyang HP</string>
     <string name="touch_grab_status_idle">Siap diuji</string>
     <string name="touch_grab_status_running">Mengunci (5 dtk)</string>
+    <string name="touch_grab_status_running_10s">Mengunci (10 dtk)</string>
     <string name="touch_grab_status_success">Berhasil</string>
     <string name="touch_grab_status_failed">Gagal</string>
     <string name="touch_grab_status_cancelled">Dilepas Lebih Awal</string>
