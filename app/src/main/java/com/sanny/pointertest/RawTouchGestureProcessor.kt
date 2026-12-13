@@ -54,6 +54,8 @@ class RawTouchGestureProcessor(
         fun onScroll(vScroll: Float)
         fun onControllerButtonDown(config: ControllerButtonConfig) {}
         fun onControllerButtonUp(buttonId: String) {}
+        fun onForwardedTouchActions(actions: List<ForwardedTouchOp>) {}
+        fun onCancelAllForwardedTouches(reason: String) {}
     }
 
     companion object {
@@ -68,7 +70,8 @@ class RawTouchGestureProcessor(
         GESTURE,
         IGNORED,
         BUTTON,
-        JOYSTICK
+        JOYSTICK,
+        FORWARDED
     }
 
     private class SlotState {
@@ -167,6 +170,7 @@ class RawTouchGestureProcessor(
     private val activeJoystickSlots = HashMap<String, Int>()
     private val activeJoystickTargets = HashMap<String, RawControllerTarget.JoystickTarget>()
     private val pendingControllerActions = ArrayList<ControllerDispatchAction>(8)
+    private val pendingForwardedActions = ArrayList<ForwardedTouchOp>(8)
 
     // State deteksi gestur (dilindungi touchLock)
     private var gestureIsFingerDown = false
@@ -229,7 +233,9 @@ class RawTouchGestureProcessor(
         resetState(cancelPendingTap = true)
         refreshDisplayGeometry()
         registerDisplayListener()
-        if (hitTestMode == SlotHitTestMode.IGNORE_CONTROLLER_AND_KEYBOARD) {
+        if (hitTestMode == SlotHitTestMode.IGNORE_CONTROLLER_AND_KEYBOARD ||
+            hitTestMode == SlotHitTestMode.DRIVE_CONTROLLER_DIRECTLY
+        ) {
             startKeyboardBoundsObserver()
         }
         return sessionId
@@ -308,12 +314,16 @@ class RawTouchGestureProcessor(
             prevNonButtonMask = 0
             resetGestureStateLocked(cancelPendingTap)
             collectAllControllerReleasesLocked()
+            pendingForwardedActions.clear()
             for (slot in slots) {
                 slot.reset()
             }
             actionsToDispatch = drainControllerActionsLocked()
         }
         ControllerStateController.setRawTouchFingerDown(false)
+        if (hitTestMode == SlotHitTestMode.DRIVE_CONTROLLER_DIRECTLY) {
+            callbacks.onCancelAllForwardedTouches("reset")
+        }
         dispatchControllerActions(actionsToDispatch)
     }
 
@@ -331,6 +341,7 @@ class RawTouchGestureProcessor(
 
     fun onMtTrackingId(trackingId: Int?) {
         val actionsToDispatch: List<ControllerDispatchAction>
+        val forwardedToDispatch: List<ForwardedTouchOp>
         synchronized(touchLock) {
             val slotIdx = currentSlot
             val slot = slots[slotIdx]
@@ -360,8 +371,12 @@ class RawTouchGestureProcessor(
                 }
             }
             actionsToDispatch = drainControllerActionsLocked()
+            forwardedToDispatch = drainForwardedActionsLocked()
         }
         dispatchControllerActions(actionsToDispatch)
+        if (forwardedToDispatch.isNotEmpty()) {
+            callbacks.onForwardedTouchActions(forwardedToDispatch)
+        }
     }
 
     fun onMtPosX(parsedX: Int) {
@@ -390,6 +405,7 @@ class RawTouchGestureProcessor(
 
     fun onBtnTouchUp() {
         val actionsToDispatch: List<ControllerDispatchAction>
+        val forwardedToDispatch: List<ForwardedTouchOp>
         synchronized(touchLock) {
             for (s in 0 until MAX_SLOTS) {
                 if (slots[s].isActive) {
@@ -399,9 +415,13 @@ class RawTouchGestureProcessor(
             }
             cameraSlot = -1
             actionsToDispatch = drainControllerActionsLocked()
+            forwardedToDispatch = drainForwardedActionsLocked()
         }
         ControllerStateController.setRawTouchFingerDown(false)
         dispatchControllerActions(actionsToDispatch)
+        if (forwardedToDispatch.isNotEmpty()) {
+            callbacks.onForwardedTouchActions(forwardedToDispatch)
+        }
     }
 
     fun onSynReportFromGetevent(sessionId: Long, kernelMs: Double) {
@@ -446,6 +466,7 @@ class RawTouchGestureProcessor(
             val act = actions[i]
 
             val actionsToDispatch: List<ControllerDispatchAction>
+            val forwardedToDispatch: List<ForwardedTouchOp>
             synchronized(touchLock) {
                 if (sessionId != activeSessionId) return
                 val slot = slots[slotIdx]
@@ -482,8 +503,12 @@ class RawTouchGestureProcessor(
                     hasDirtyUnflushed = true
                 }
                 actionsToDispatch = drainControllerActionsLocked()
+                forwardedToDispatch = drainForwardedActionsLocked()
             }
             dispatchControllerActions(actionsToDispatch)
+            if (forwardedToDispatch.isNotEmpty()) {
+                callbacks.onForwardedTouchActions(forwardedToDispatch)
+            }
         }
 
         if (hasDirtyUnflushed && sessionId == activeSessionId) {
@@ -501,6 +526,8 @@ class RawTouchGestureProcessor(
         var pendingDragEndedButton = 0
         var pendingScrollV = 0f
         var controllerActions: List<ControllerDispatchAction> = emptyList()
+        var forwardedActions: List<ForwardedTouchOp> = emptyList()
+        var cancelAllForwardedReason: String? = null
 
         synchronized(touchLock) {
             if (sessionId != activeSessionId) return
@@ -519,6 +546,9 @@ class RawTouchGestureProcessor(
                 for (s in 0 until MAX_SLOTS) {
                     val slot = slots[s]
                     if (slot.isActive) {
+                        if (slot.ownerType == SlotOwnerType.FORWARDED) {
+                            slot.ownerType = SlotOwnerType.IGNORED
+                        }
                         slot.decisionMade = true
                         slot.ignoredAsButton = true
                         slot.dirtyInFrame = false
@@ -526,6 +556,10 @@ class RawTouchGestureProcessor(
                 }
                 resetGestureStateLocked(cancelPendingTap = true)
                 collectAllControllerReleasesLocked()
+                pendingForwardedActions.clear()
+                if (hitTestMode == SlotHitTestMode.DRIVE_CONTROLLER_DIRECTLY) {
+                    cancelAllForwardedReason = "edit_mode"
+                }
                 prevNonButtonMask = 0
                 cameraSlot = -1
                 ControllerStateController.setRawTouchFingerDown(false)
@@ -542,6 +576,20 @@ class RawTouchGestureProcessor(
                     emptyList()
                 }
                 val kbRect = keyboardExclusionRect
+                val forwardKeyboard = (hitTestMode == SlotHitTestMode.DRIVE_CONTROLLER_DIRECTLY) &&
+                    ControllerConfigStore.systemTouchLockForwardKeyboard.value
+                val forwardEdges = (hitTestMode == SlotHitTestMode.DRIVE_CONTROLLER_DIRECTLY) &&
+                    ControllerConfigStore.systemTouchLockForwardEdges.value
+                val edgeWidthPx = if (forwardEdges) {
+                    val density = appContext.resources.displayMetrics.density
+                    (ControllerConfigStore.systemTouchLockEdgeWidthDp.value * density)
+                        .roundToInt()
+                        .coerceIn(1, (minOf(screenWidthPx, screenHeightPx) / 2).coerceAtLeast(1))
+                } else {
+                    0
+                }
+                val maxScreenX = (screenWidthPx - 1).coerceAtLeast(1).toFloat()
+                val maxScreenY = (screenHeightPx - 1).coerceAtLeast(1).toFloat()
                 val canEmit = callbacks.canEmitRawMouseMove()
                 var currNonButtonMask = 0
                 var unresolvedNonButtonDown = false
@@ -584,22 +632,35 @@ class RawTouchGestureProcessor(
                             slot.ownerType = if (hitIgnoredArea) SlotOwnerType.IGNORED else SlotOwnerType.GESTURE
                         } else {
                             var claimed = false
-                            for (i in 0 until rawTargets.size) {
-                                val target = rawTargets[i]
-                                if (target is RawControllerTarget.ButtonTarget && target.contains(ix, iy)) {
-                                    claimed = true
-                                    slot.ignoredAsButton = true
-                                    slot.ownerType = SlotOwnerType.BUTTON
-                                    slot.ownerButtonTarget = target
-                                    val prevCount = pressedButtonCounts[target.id] ?: 0
-                                    pressedButtonCounts[target.id] = prevCount + 1
-                                    pressedButtonTargets[target.id] = target
-                                    if (prevCount == 0) {
-                                        pendingControllerActions.add(ControllerDispatchAction.ButtonDown(target))
+                            // 1) Prioritaskan area keyboard (standar maupun melayang + handle geser/resize) bila tampil
+                            if (forwardKeyboard && !kbRect.isEmpty && kbRect.contains(ix, iy)) {
+                                claimed = true
+                                slot.ignoredAsButton = true
+                                slot.ownerType = SlotOwnerType.FORWARDED
+                                val fx = sx.coerceIn(0f, maxScreenX)
+                                val fy = sy.coerceIn(0f, maxScreenY)
+                                pendingForwardedActions.add(ForwardedTouchOp.Down(s, fx, fy, "keyboard"))
+                            }
+                            // 2) Tombol Controller
+                            if (!claimed) {
+                                for (i in 0 until rawTargets.size) {
+                                    val target = rawTargets[i]
+                                    if (target is RawControllerTarget.ButtonTarget && target.contains(ix, iy)) {
+                                        claimed = true
+                                        slot.ignoredAsButton = true
+                                        slot.ownerType = SlotOwnerType.BUTTON
+                                        slot.ownerButtonTarget = target
+                                        val prevCount = pressedButtonCounts[target.id] ?: 0
+                                        pressedButtonCounts[target.id] = prevCount + 1
+                                        pressedButtonTargets[target.id] = target
+                                        if (prevCount == 0) {
+                                            pendingControllerActions.add(ControllerDispatchAction.ButtonDown(target))
+                                        }
+                                        break
                                     }
-                                    break
                                 }
                             }
+                            // 3) Joystick WASD Controller
                             if (!claimed) {
                                 for (i in 0 until rawTargets.size) {
                                     val target = rawTargets[i]
@@ -620,6 +681,24 @@ class RawTouchGestureProcessor(
                                     }
                                 }
                             }
+                            // 4) Zona tepi layar (atas, bawah, kiri, kanan) untuk panel notifikasi / home / back
+                            if (!claimed && forwardEdges && edgeWidthPx > 0) {
+                                val edgeZone = when {
+                                    iy < edgeWidthPx -> "tepi-atas"
+                                    iy >= (screenHeightPx - edgeWidthPx) -> "tepi-bawah"
+                                    ix < edgeWidthPx -> "tepi-kiri"
+                                    ix >= (screenWidthPx - edgeWidthPx) -> "tepi-kanan"
+                                    else -> null
+                                }
+                                if (edgeZone != null) {
+                                    claimed = true
+                                    slot.ignoredAsButton = true
+                                    slot.ownerType = SlotOwnerType.FORWARDED
+                                    val fx = sx.coerceIn(0f, maxScreenX)
+                                    val fy = sy.coerceIn(0f, maxScreenY)
+                                    pendingForwardedActions.add(ForwardedTouchOp.Down(s, fx, fy, edgeZone))
+                                }
+                            }
                             if (!claimed) {
                                 slot.ignoredAsButton = false
                                 slot.ownerType = SlotOwnerType.GESTURE
@@ -629,6 +708,14 @@ class RawTouchGestureProcessor(
                         val joyTarget = slot.ownerJoystickTarget
                         if (joyTarget != null && activeJoystickSlots[joyTarget.id] == s) {
                             pendingControllerActions.add(ControllerDispatchAction.JoyMove(joyTarget, sx, sy))
+                        }
+                    } else if (slot.dirtyInFrame && slot.ownerType == SlotOwnerType.FORWARDED) {
+                        val fx = sx.coerceIn(0f, maxScreenX)
+                        val fy = sy.coerceIn(0f, maxScreenY)
+                        if (slot.prevScreenX.isNaN() || slot.prevScreenY.isNaN() ||
+                            sx != slot.prevScreenX || sy != slot.prevScreenY
+                        ) {
+                            pendingForwardedActions.add(ForwardedTouchOp.Move(s, fx, fy))
                         }
                     }
 
@@ -1052,8 +1139,15 @@ class RawTouchGestureProcessor(
 
                 controllerActions = drainControllerActionsLocked()
             }
+            forwardedActions = drainForwardedActionsLocked()
         }
 
+        if (cancelAllForwardedReason != null) {
+            callbacks.onCancelAllForwardedTouches(cancelAllForwardedReason!!)
+        }
+        if (forwardedActions.isNotEmpty()) {
+            callbacks.onForwardedTouchActions(forwardedActions)
+        }
         if (controllerActions.isNotEmpty()) {
             dispatchControllerActions(controllerActions)
         }
@@ -1104,6 +1198,22 @@ class RawTouchGestureProcessor(
                     pendingControllerActions.add(ControllerDispatchAction.JoyUp(target, isCancel))
                 }
             }
+            SlotOwnerType.FORWARDED -> {
+                val maxScreenX = (screenWidthPx - 1).coerceAtLeast(1).toFloat()
+                val maxScreenY = (screenHeightPx - 1).coerceAtLeast(1).toFloat()
+                val rawScreenX = if (slot.currScreenX.isFinite()) slot.currScreenX else slot.prevScreenX
+                val rawScreenY = if (slot.currScreenY.isFinite()) slot.currScreenY else slot.prevScreenY
+                val fx = if (rawScreenX.isFinite()) rawScreenX.coerceIn(0f, maxScreenX) else Float.NaN
+                val fy = if (rawScreenY.isFinite()) rawScreenY.coerceIn(0f, maxScreenY) else Float.NaN
+                pendingForwardedActions.add(
+                    ForwardedTouchOp.Up(
+                        slotIndex = slotIndex,
+                        sx = fx,
+                        sy = fy,
+                        isCancel = isCancel
+                    )
+                )
+            }
             else -> Unit
         }
         slot.ownerType = SlotOwnerType.NONE
@@ -1132,6 +1242,13 @@ class RawTouchGestureProcessor(
         if (pendingControllerActions.isEmpty()) return emptyList()
         val copy = ArrayList<ControllerDispatchAction>(pendingControllerActions)
         pendingControllerActions.clear()
+        return copy
+    }
+
+    private fun drainForwardedActionsLocked(): List<ForwardedTouchOp> {
+        if (pendingForwardedActions.isEmpty()) return emptyList()
+        val copy = ArrayList<ForwardedTouchOp>(pendingForwardedActions)
+        pendingForwardedActions.clear()
         return copy
     }
 
@@ -1448,7 +1565,9 @@ class RawTouchGestureProcessor(
             if (rotationChanged) {
                 invalidatePreviousScreenAnchorsLocked()
             }
-            if (hitTestMode == SlotHitTestMode.IGNORE_CONTROLLER_AND_KEYBOARD) {
+            if (hitTestMode == SlotHitTestMode.IGNORE_CONTROLLER_AND_KEYBOARD ||
+                hitTestMode == SlotHitTestMode.DRIVE_CONTROLLER_DIRECTLY
+            ) {
                 val kbSnapshot = KeyboardDetector.getSnapshot()
                 updateKeyboardExclusionRectLocked(kbSnapshot.visible, kbSnapshot.bounds)
             } else {

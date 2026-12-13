@@ -1084,6 +1084,7 @@ class PointerService : Service() {
         activeInstance = null
         try {
             PointerServiceController.setRunning(false)
+            ControllerService.releaseTouchLockOnPointerStop()
             BasePointerTileService.requestBothTilesUpdate(this)
             _windowTypeStatus.value = "Tidak aktif"
             engine.cancelAll()

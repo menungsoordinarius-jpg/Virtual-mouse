@@ -172,6 +172,9 @@ object ControllerConfigStore {
     private const val KEY_UHID_DOUBLE_TAP_WAIT_MS = "uhid_double_tap_wait_ms"
     private const val KEY_BUTTON_SCALE_PERCENT = "button_scale_percent"
     private const val KEY_SYSTEM_TOUCH_LOCK_ENABLED = "system_touch_lock_enabled"
+    private const val KEY_SYSTEM_TOUCH_LOCK_FORWARD_KEYBOARD = "system_touch_lock_forward_keyboard"
+    private const val KEY_SYSTEM_TOUCH_LOCK_FORWARD_EDGES = "system_touch_lock_forward_edges"
+    private const val KEY_SYSTEM_TOUCH_LOCK_EDGE_WIDTH_DP = "system_touch_lock_edge_width_dp"
 
     const val MIN_CAMERA_SENSITIVITY = 0.2f
     const val MAX_CAMERA_SENSITIVITY = 3.0f
@@ -184,6 +187,10 @@ object ControllerConfigStore {
     const val MIN_BUTTON_SCALE_PERCENT = 50
     const val MAX_BUTTON_SCALE_PERCENT = 300
     const val DEFAULT_BUTTON_SCALE_PERCENT = 100
+
+    const val MIN_TOUCH_LOCK_EDGE_WIDTH_DP = 16
+    const val MAX_TOUCH_LOCK_EDGE_WIDTH_DP = 80
+    const val DEFAULT_TOUCH_LOCK_EDGE_WIDTH_DP = 32
 
     private val _buttons = MutableStateFlow<List<ControllerButtonConfig>>(emptyList())
     val buttons: StateFlow<List<ControllerButtonConfig>> = _buttons.asStateFlow()
@@ -205,6 +212,15 @@ object ControllerConfigStore {
 
     private val _systemTouchLockEnabled = MutableStateFlow(false)
     val systemTouchLockEnabled: StateFlow<Boolean> = _systemTouchLockEnabled.asStateFlow()
+
+    private val _systemTouchLockForwardKeyboard = MutableStateFlow(true)
+    val systemTouchLockForwardKeyboard: StateFlow<Boolean> = _systemTouchLockForwardKeyboard.asStateFlow()
+
+    private val _systemTouchLockForwardEdges = MutableStateFlow(true)
+    val systemTouchLockForwardEdges: StateFlow<Boolean> = _systemTouchLockForwardEdges.asStateFlow()
+
+    private val _systemTouchLockEdgeWidthDp = MutableStateFlow(DEFAULT_TOUCH_LOCK_EDGE_WIDTH_DP)
+    val systemTouchLockEdgeWidthDp: StateFlow<Int> = _systemTouchLockEdgeWidthDp.asStateFlow()
 
     @Volatile
     private var isInitialized = false
@@ -254,6 +270,10 @@ object ControllerConfigStore {
         _buttonScalePercent.value = normalizeButtonScalePercent(storedButtonScale)
 
         _systemTouchLockEnabled.value = prefs.getBoolean(KEY_SYSTEM_TOUCH_LOCK_ENABLED, false)
+        _systemTouchLockForwardKeyboard.value = prefs.getBoolean(KEY_SYSTEM_TOUCH_LOCK_FORWARD_KEYBOARD, true)
+        _systemTouchLockForwardEdges.value = prefs.getBoolean(KEY_SYSTEM_TOUCH_LOCK_FORWARD_EDGES, true)
+        val storedEdgeWidthDp = prefs.getInt(KEY_SYSTEM_TOUCH_LOCK_EDGE_WIDTH_DP, DEFAULT_TOUCH_LOCK_EDGE_WIDTH_DP)
+        _systemTouchLockEdgeWidthDp.value = normalizeTouchLockEdgeWidthDp(storedEdgeWidthDp)
 
         _buttons.value = loaded
         _joysticks.value = loadedJoysticks
@@ -308,12 +328,43 @@ object ControllerConfigStore {
         }
     }
 
+    fun setSystemTouchLockForwardKeyboard(context: Context, enabled: Boolean) {
+        val prev = _systemTouchLockForwardKeyboard.value
+        _systemTouchLockForwardKeyboard.value = enabled
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean(KEY_SYSTEM_TOUCH_LOCK_FORWARD_KEYBOARD, enabled).apply()
+        if (prev != enabled) {
+            Logger.log("Controller", "Teruskan sentuhan keyboard=${if (enabled) "ON" else "OFF"}")
+        }
+    }
+
+    fun setSystemTouchLockForwardEdges(context: Context, enabled: Boolean) {
+        val prev = _systemTouchLockForwardEdges.value
+        _systemTouchLockForwardEdges.value = enabled
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean(KEY_SYSTEM_TOUCH_LOCK_FORWARD_EDGES, enabled).apply()
+        if (prev != enabled) {
+            Logger.log("Controller", "Teruskan sentuhan tepi layar=${if (enabled) "ON" else "OFF"}")
+        }
+    }
+
+    fun setSystemTouchLockEdgeWidthDp(context: Context, widthDp: Int) {
+        val normalized = normalizeTouchLockEdgeWidthDp(widthDp)
+        _systemTouchLockEdgeWidthDp.value = normalized
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putInt(KEY_SYSTEM_TOUCH_LOCK_EDGE_WIDTH_DP, normalized).apply()
+    }
+
     private fun normalizeDoubleTapWaitMs(waitMs: Int): Int {
         return waitMs.coerceIn(MIN_UHID_DOUBLE_TAP_WAIT_MS, MAX_UHID_DOUBLE_TAP_WAIT_MS)
     }
 
     private fun normalizeButtonScalePercent(scalePercent: Int): Int {
         return scalePercent.coerceIn(MIN_BUTTON_SCALE_PERCENT, MAX_BUTTON_SCALE_PERCENT)
+    }
+
+    private fun normalizeTouchLockEdgeWidthDp(widthDp: Int): Int {
+        return widthDp.coerceIn(MIN_TOUCH_LOCK_EDGE_WIDTH_DP, MAX_TOUCH_LOCK_EDGE_WIDTH_DP)
     }
 
     private fun normalizeSensitivity(value: Float): Float {

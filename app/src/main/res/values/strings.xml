@@ -67,8 +67,14 @@
     <string name="system_mouse_uhid_warn_no_shizuku">UHID belum siap: Shizuku belum berjalan atau belum diberi izin.</string>
     <string name="system_mouse_uhid_warn_pending">UHID belum siap: menunggu perangkat mouse virtual UHID tersambung di UserService.</string>
     <string name="system_mouse_touch_lock">Kunci sentuh (eksperimental)</string>
-    <string name="system_mouse_touch_lock_helper">Mengunci layar sentuh (EVIOCGRAB) saat Mouse Sistem berjalan dan Controller ON. Geser menggerakkan mouse UHID; tombol controller dan joystick dibaca langsung tanpa TouchZone. Keyboard melayang, panel notifikasi, dan gestur navigasi belum didukung di tahap ini.</string>
+    <string name="system_mouse_touch_lock_helper">Mengunci layar sentuh (EVIOCGRAB) saat Mouse Sistem berjalan dan Controller ON tanpa TouchZone. Sentuhan pada area keyboard dan tepi layar dapat diteruskan ke Android.</string>
     <string name="system_mouse_touch_lock_warning">Layar tidak merespons sentuhan biasa saat aktif. Goyang HP untuk berhenti.</string>
+    <string name="system_mouse_touch_lock_forward_keyboard">Teruskan sentuhan keyboard</string>
+    <string name="system_mouse_touch_lock_forward_keyboard_helper">Jari yang mulai di area keyboard (standar maupun melayang, termasuk handle geser dan ubah ukuran) diteruskan ke Android.</string>
+    <string name="system_mouse_touch_lock_forward_edges">Teruskan sentuhan tepi layar</string>
+    <string name="system_mouse_touch_lock_forward_edges_helper">Jari yang mulai di tepi atas, bawah, kiri, atau kanan diteruskan ke Android untuk panel notifikasi, home, dan back.</string>
+    <string name="system_mouse_touch_lock_edge_width">Lebar tepi layar</string>
+    <string name="system_mouse_touch_lock_edge_width_value">%d dp</string>
 
     <string name="action_start_pointer">Mulai Pointer</string>
     <string name="action_stop_pointer">Hentikan Pointer</string>

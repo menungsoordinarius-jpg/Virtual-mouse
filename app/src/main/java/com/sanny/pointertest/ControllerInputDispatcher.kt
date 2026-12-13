@@ -132,6 +132,8 @@ class ControllerInputDispatcher(private val appContext: Context) {
     @Volatile
     private var fallbackGeteventActiveInternal: Boolean = false
 
+    private val touchForwardingInjector = TouchForwardingInjector()
+
     private val systemTouchLockProcessor = RawTouchGestureProcessor(
         appContext = appContext,
         hitTestMode = RawTouchGestureProcessor.SlotHitTestMode.DRIVE_CONTROLLER_DIRECTLY,
@@ -183,6 +185,15 @@ class ControllerInputDispatcher(private val appContext: Context) {
 
             override fun onControllerButtonUp(buttonId: String) {
                 onButtonReleased(buttonId)
+            }
+
+            override fun onForwardedTouchActions(actions: List<ForwardedTouchOp>) {
+                if (!touchLockActiveInternal) return
+                touchForwardingInjector.enqueueBatch(actions)
+            }
+
+            override fun onCancelAllForwardedTouches(reason: String) {
+                touchForwardingInjector.cancelAllActiveTouches(reason)
             }
         }
     )
@@ -454,14 +465,32 @@ class ControllerInputDispatcher(private val appContext: Context) {
         updateActiveInputModeLabelLocked()
     }
 
+    fun releaseTouchLockOnlyOnPointerStop() {
+        val wasActive = touchLockActiveInternal
+        stopTouchLockImmediateSignals("pointer_stopped")
+        val service = uhidService
+        if (wasActive && service != null) {
+            Thread({
+                try {
+                    service.stopSystemTouchLock("pointer_stopped")
+                } catch (_: Throwable) {}
+            }, "TouchLockPointerStopRelease").apply {
+                isDaemon = true
+                start()
+            }
+        }
+        updateActiveInputModeLabelLocked()
+    }
+
     fun destroy() {
         deactivateController()
         geteventDiagMonitor.stop()
+        touchForwardingInjector.shutdown("controller_service_destroy")
         scope.cancel()
         inputExecutor.shutdown()
     }
 
-    private fun stopTouchLockImmediateSignals(@Suppress("UNUSED_PARAMETER") reason: String) {
+    private fun stopTouchLockImmediateSignals(reason: String) {
         touchLockSessionId++
         touchLockActiveInternal = false
         touchLockHeartbeatJob?.cancel()
@@ -469,6 +498,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
         ControllerStateController.setTouchLockGrabActive(false)
         systemTouchLockProcessor.bumpSessionId()
         systemTouchLockProcessor.stopSession()
+        touchForwardingInjector.cancelAllActiveTouches(reason)
     }
 
     private fun startTouchRoutingObserver() {
@@ -587,7 +617,10 @@ class ControllerInputDispatcher(private val appContext: Context) {
 
         Logger.log(
             "TouchLock",
-            "Kunci sentuh sistem AKTIF (JNI EVIOCGRAB, tanpa TouchZone) | ${systemTouchLockProcessor.getRawRangeSummary()}"
+            "Kunci sentuh sistem AKTIF (JNI EVIOCGRAB, tanpa TouchZone) | " +
+                "fwdKb=${ControllerConfigStore.systemTouchLockForwardKeyboard.value} | " +
+                "fwdTepi=${ControllerConfigStore.systemTouchLockForwardEdges.value}(${ControllerConfigStore.systemTouchLockEdgeWidthDp.value}dp) | " +
+                systemTouchLockProcessor.getRawRangeSummary()
         )
         return true
     }

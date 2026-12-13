@@ -1448,6 +1448,85 @@
                             android:textColor="?attr/oneUiTextSecondary"
                             android:textSize="12sp" />
 
+                        <com.google.android.material.materialswitch.MaterialSwitch
+                            android:id="@+id/switchTouchLockForwardKeyboard"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:minHeight="48dp"
+                            android:tag="touch_lock_forward_keyboard_switch"
+                            android:text="@string/system_mouse_touch_lock_forward_keyboard"
+                            android:textColor="?attr/oneUiTextPrimary"
+                            android:textSize="14sp" />
+
+                        <TextView
+                            android:id="@+id/tvTouchLockForwardKeyboardHelper"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:paddingBottom="8dp"
+                            android:text="@string/system_mouse_touch_lock_forward_keyboard_helper"
+                            android:textColor="?attr/oneUiTextSecondary"
+                            android:textSize="12sp" />
+
+                        <com.google.android.material.materialswitch.MaterialSwitch
+                            android:id="@+id/switchTouchLockForwardEdges"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:minHeight="48dp"
+                            android:tag="touch_lock_forward_edges_switch"
+                            android:text="@string/system_mouse_touch_lock_forward_edges"
+                            android:textColor="?attr/oneUiTextPrimary"
+                            android:textSize="14sp" />
+
+                        <TextView
+                            android:id="@+id/tvTouchLockForwardEdgesHelper"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:paddingBottom="8dp"
+                            android:text="@string/system_mouse_touch_lock_forward_edges_helper"
+                            android:textColor="?attr/oneUiTextSecondary"
+                            android:textSize="12sp" />
+
+                        <LinearLayout
+                            android:id="@+id/layoutTouchLockEdgeWidth"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginBottom="8dp"
+                            android:orientation="vertical">
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal">
+
+                                <TextView
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginEnd="8dp"
+                                    android:layout_weight="1"
+                                    android:text="@string/system_mouse_touch_lock_edge_width"
+                                    android:textColor="?attr/oneUiTextPrimary"
+                                    android:textSize="14sp" />
+
+                                <TextView
+                                    android:id="@+id/tvTouchLockEdgeWidthValue"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:tag="touch_lock_edge_width_value"
+                                    android:textColor="?attr/oneUiTextSecondary"
+                                    android:textSize="14sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+
+                            <SeekBar
+                                android:id="@+id/seekTouchLockEdgeWidth"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:max="64"
+                                android:minHeight="48dp"
+                                android:tag="touch_lock_edge_width_seekbar" />
+                        </LinearLayout>
+
                         <LinearLayout
                             android:id="@+id/layoutSystemTouchLockWarning"
                             android:layout_width="match_parent"

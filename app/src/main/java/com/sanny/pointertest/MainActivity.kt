@@ -47,6 +47,8 @@ class MainActivity : AppCompatActivity() {
     private var isUpdatingNormalShowCursorSwitch = false
     private var isUpdatingShakeToStopSwitch = false
     private var isUpdatingSystemTouchLockSwitch = false
+    private var isUpdatingForwardKeyboardSwitch = false
+    private var isUpdatingForwardEdgesSwitch = false
 
     private val overlayPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -162,6 +164,9 @@ class MainActivity : AppCompatActivity() {
         updateUhidClickModeUi(ControllerConfigStore.uhidClickMode.value)
         updateUhidDoubleTapWaitUi(ControllerConfigStore.uhidDoubleTapWaitMs.value)
         updateSystemTouchLockSwitch(ControllerConfigStore.systemTouchLockEnabled.value)
+        updateForwardKeyboardSwitch(ControllerConfigStore.systemTouchLockForwardKeyboard.value)
+        updateForwardEdgesSwitch(ControllerConfigStore.systemTouchLockForwardEdges.value)
+        updateTouchLockEdgeWidthUi(ControllerConfigStore.systemTouchLockEdgeWidthDp.value)
         updateShakeToStopSwitch(GeneralAppSettings.shakeToStopEnabled.value)
         updateThemeSelectionUi(GeneralAppSettings.themeMode.value)
     }
@@ -513,6 +518,36 @@ class MainActivity : AppCompatActivity() {
             if (isUpdatingSystemTouchLockSwitch) return@setOnCheckedChangeListener
             ControllerConfigStore.setSystemTouchLockEnabled(this, isChecked)
         }
+
+        updateForwardKeyboardSwitch(ControllerConfigStore.systemTouchLockForwardKeyboard.value)
+        binding.switchTouchLockForwardKeyboard.setOnCheckedChangeListener { _, isChecked ->
+            if (isUpdatingForwardKeyboardSwitch) return@setOnCheckedChangeListener
+            ControllerConfigStore.setSystemTouchLockForwardKeyboard(this, isChecked)
+        }
+
+        updateForwardEdgesSwitch(ControllerConfigStore.systemTouchLockForwardEdges.value)
+        binding.switchTouchLockForwardEdges.setOnCheckedChangeListener { _, isChecked ->
+            if (isUpdatingForwardEdgesSwitch) return@setOnCheckedChangeListener
+            ControllerConfigStore.setSystemTouchLockForwardEdges(this, isChecked)
+        }
+
+        updateTouchLockEdgeWidthUi(ControllerConfigStore.systemTouchLockEdgeWidthDp.value)
+        binding.seekTouchLockEdgeWidth.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                val widthDp = ControllerConfigStore.MIN_TOUCH_LOCK_EDGE_WIDTH_DP + progress
+                binding.tvTouchLockEdgeWidthValue.text = getString(
+                    R.string.system_mouse_touch_lock_edge_width_value,
+                    widthDp
+                )
+                if (fromUser) {
+                    ControllerConfigStore.setSystemTouchLockEdgeWidthDp(this@MainActivity, widthDp)
+                }
+            }
+
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        })
     }
 
     private fun startControllerAction(target: PendingStartTarget) {
@@ -748,6 +783,24 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             ControllerConfigStore.systemTouchLockEnabled.collect { enabled ->
                 updateSystemTouchLockSwitch(enabled)
+            }
+        }
+
+        lifecycleScope.launch {
+            ControllerConfigStore.systemTouchLockForwardKeyboard.collect { enabled ->
+                updateForwardKeyboardSwitch(enabled)
+            }
+        }
+
+        lifecycleScope.launch {
+            ControllerConfigStore.systemTouchLockForwardEdges.collect { enabled ->
+                updateForwardEdgesSwitch(enabled)
+            }
+        }
+
+        lifecycleScope.launch {
+            ControllerConfigStore.systemTouchLockEdgeWidthDp.collect { widthDp ->
+                updateTouchLockEdgeWidthUi(widthDp)
             }
         }
     }
@@ -1037,6 +1090,33 @@ class MainActivity : AppCompatActivity() {
         isUpdatingSystemTouchLockSwitch = true
         binding.switchSystemTouchLock.isChecked = enabled
         isUpdatingSystemTouchLockSwitch = false
+    }
+
+    private fun updateForwardKeyboardSwitch(enabled: Boolean) {
+        isUpdatingForwardKeyboardSwitch = true
+        binding.switchTouchLockForwardKeyboard.isChecked = enabled
+        isUpdatingForwardKeyboardSwitch = false
+    }
+
+    private fun updateForwardEdgesSwitch(enabled: Boolean) {
+        isUpdatingForwardEdgesSwitch = true
+        binding.switchTouchLockForwardEdges.isChecked = enabled
+        isUpdatingForwardEdgesSwitch = false
+        binding.layoutTouchLockEdgeWidth.visibility = if (enabled) View.VISIBLE else View.GONE
+    }
+
+    private fun updateTouchLockEdgeWidthUi(widthDp: Int) {
+        val maxProgress =
+            ControllerConfigStore.MAX_TOUCH_LOCK_EDGE_WIDTH_DP - ControllerConfigStore.MIN_TOUCH_LOCK_EDGE_WIDTH_DP
+        val progress = (widthDp - ControllerConfigStore.MIN_TOUCH_LOCK_EDGE_WIDTH_DP)
+            .coerceIn(0, maxProgress)
+        if (binding.seekTouchLockEdgeWidth.progress != progress) {
+            binding.seekTouchLockEdgeWidth.progress = progress
+        }
+        binding.tvTouchLockEdgeWidthValue.text = getString(
+            R.string.system_mouse_touch_lock_edge_width_value,
+            ControllerConfigStore.MIN_TOUCH_LOCK_EDGE_WIDTH_DP + progress
+        )
     }
 
     private fun updateBackendStatusDisplay(backend: InputBackend?) {
