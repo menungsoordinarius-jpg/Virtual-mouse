@@ -7,6 +7,7 @@ import android.os.Build
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import java.util.UUID
@@ -711,15 +712,39 @@ class ControllerOverlayManager(
         } catch (_: Throwable) {}
     }
 
+    private fun getVisibleWindowBoundsPx(wm: WindowManager): Pair<Int, Int> {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                val metrics = wm.currentWindowMetrics
+                val insets = metrics.windowInsets.getInsetsIgnoringVisibility(
+                    WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
+                )
+                val bounds = metrics.bounds
+                val w = (bounds.width() - insets.left - insets.right).coerceAtLeast(1)
+                val h = (bounds.height() - insets.top - insets.bottom).coerceAtLeast(1)
+                return Pair(w, h)
+            } catch (_: Throwable) {}
+        }
+        val dm = context.resources.displayMetrics
+        val w = dm.widthPixels.coerceAtLeast(1)
+        val h = dm.heightPixels.coerceAtLeast(1)
+        return Pair(w, h)
+    }
+
     private fun openConfigPanel(config: ControllerButtonConfig) {
         closeAddChooser()
         closeConfigPanel()
         val (targetWm, layoutFlag) = resolveTarget()
         val wm = targetWm ?: return
 
+        val (visibleWidth, visibleHeight) = getVisibleWindowBoundsPx(wm)
+        val panelWidth = dpToPx(340).coerceAtMost((visibleWidth * 0.94f).roundToInt().coerceAtLeast(180))
+        val maxHeight = (visibleHeight * 0.85f).roundToInt().coerceAtLeast(120)
+
         val panel = ControllerEditorPanelView.createButtonConfigPanel(
             baseContext = context,
             initialConfig = config,
+            maxHeightPx = maxHeight,
             onConfigChanged = { updated ->
                 ControllerConfigStore.updateButton(context, updated)
             },
@@ -734,30 +759,20 @@ class ControllerOverlayManager(
             }
         )
 
-        val panelWidth = dpToPx(310).coerceAtMost((screenWidth * 0.9f).toInt())
-        val maxHeight = (screenHeight * 0.72f).toInt().coerceAtLeast(dpToPx(240))
+        @Suppress("DEPRECATION")
+        val softInputResize = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
 
         val lp = WindowManager.LayoutParams(
             panelWidth,
             WindowManager.LayoutParams.WRAP_CONTENT,
             layoutFlag,
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.CENTER
             height = WindowManager.LayoutParams.WRAP_CONTENT
-            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
-        }
-
-        // Batasi tinggi agar nyaman di layar lanskap game
-        panel.measure(
-            View.MeasureSpec.makeMeasureSpec(panelWidth, View.MeasureSpec.EXACTLY),
-            View.MeasureSpec.makeMeasureSpec(maxHeight, View.MeasureSpec.AT_MOST)
-        )
-        if (panel.measuredHeight > maxHeight) {
-            lp.height = maxHeight
+            softInputMode = softInputResize
         }
 
         try {

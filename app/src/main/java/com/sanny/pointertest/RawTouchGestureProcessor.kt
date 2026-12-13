@@ -565,12 +565,17 @@ class RawTouchGestureProcessor(
                 ControllerStateController.setRawTouchFingerDown(false)
                 controllerActions = drainControllerActionsLocked()
             } else {
-                val buttonRects = if (hitTestMode == SlotHitTestMode.IGNORE_CONTROLLER_AND_KEYBOARD) {
+                val isControllerOn = ControllerStateController.isControllerOn.value
+                val buttonRects = if (hitTestMode == SlotHitTestMode.IGNORE_CONTROLLER_AND_KEYBOARD &&
+                    isControllerOn
+                ) {
                     ControllerStateController.controllerButtonRects.value
                 } else {
                     emptyList()
                 }
-                val rawTargets = if (hitTestMode == SlotHitTestMode.DRIVE_CONTROLLER_DIRECTLY) {
+                val rawTargets = if (hitTestMode == SlotHitTestMode.DRIVE_CONTROLLER_DIRECTLY &&
+                    isControllerOn
+                ) {
                     ControllerStateController.rawControllerTargets
                 } else {
                     emptyList()

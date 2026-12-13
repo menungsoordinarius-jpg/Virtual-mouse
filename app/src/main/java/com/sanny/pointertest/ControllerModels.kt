@@ -188,40 +188,61 @@ object ControllerKeyCatalog {
     const val HID_MOD_LEFT_SHIFT = 0x02
     const val HID_MOD_LEFT_ALT = 0x04
 
+    val modifierOnlyKey = ControllerKeyDef("Tanpa tombol utama (Modifier saja)", 0, 0, 0)
+
+    val specialKeys: List<ControllerKeyDef> = listOf(
+        ControllerKeyDef("Space", KeyEvent.KEYCODE_SPACE, 0x2C),
+        ControllerKeyDef("Shift", KeyEvent.KEYCODE_SHIFT_LEFT, 0, HID_MOD_LEFT_SHIFT),
+        ControllerKeyDef("Ctrl", KeyEvent.KEYCODE_CTRL_LEFT, 0, HID_MOD_LEFT_CTRL),
+        ControllerKeyDef("Alt", KeyEvent.KEYCODE_ALT_LEFT, 0, HID_MOD_LEFT_ALT),
+        ControllerKeyDef("Esc", KeyEvent.KEYCODE_ESCAPE, 0x29),
+        ControllerKeyDef("Tab", KeyEvent.KEYCODE_TAB, 0x2B),
+        ControllerKeyDef("Enter", KeyEvent.KEYCODE_ENTER, 0x28),
+        ControllerKeyDef("Backspace", KeyEvent.KEYCODE_DEL, 0x2A)
+    )
+
+    val letterKeys: List<ControllerKeyDef> = (0 until 26).map { i ->
+        val ch = ('A' + i).toString()
+        ControllerKeyDef(ch, KeyEvent.KEYCODE_A + i, 0x04 + i)
+    }
+
+    val digitKeys: List<ControllerKeyDef> = (0..9).map { d ->
+        val usage = if (d == 0) 0x27 else 0x1E + (d - 1)
+        ControllerKeyDef(d.toString(), KeyEvent.KEYCODE_0 + d, usage)
+    }
+
+    val functionKeys: List<ControllerKeyDef> = (1..12).map { i ->
+        ControllerKeyDef("F$i", KeyEvent.KEYCODE_F1 + (i - 1), 0x3A + (i - 1))
+    }
+
+    val arrowKeys: List<ControllerKeyDef> = listOf(
+        ControllerKeyDef("←", KeyEvent.KEYCODE_DPAD_LEFT, 0x50),
+        ControllerKeyDef("↑", KeyEvent.KEYCODE_DPAD_UP, 0x52),
+        ControllerKeyDef("↓", KeyEvent.KEYCODE_DPAD_DOWN, 0x51),
+        ControllerKeyDef("→", KeyEvent.KEYCODE_DPAD_RIGHT, 0x4F)
+    )
+
     val allKeys: List<ControllerKeyDef> = buildList {
-        add(ControllerKeyDef("Tanpa tombol utama (Modifier saja)", 0, 0, 0))
-
-        // Tombol khusus
-        add(ControllerKeyDef("Space", KeyEvent.KEYCODE_SPACE, 0x2C))
-        add(ControllerKeyDef("Shift", KeyEvent.KEYCODE_SHIFT_LEFT, 0, HID_MOD_LEFT_SHIFT))
-        add(ControllerKeyDef("Ctrl", KeyEvent.KEYCODE_CTRL_LEFT, 0, HID_MOD_LEFT_CTRL))
-        add(ControllerKeyDef("Alt", KeyEvent.KEYCODE_ALT_LEFT, 0, HID_MOD_LEFT_ALT))
-        add(ControllerKeyDef("Esc", KeyEvent.KEYCODE_ESCAPE, 0x29))
-        add(ControllerKeyDef("Tab", KeyEvent.KEYCODE_TAB, 0x2B))
-        add(ControllerKeyDef("Enter", KeyEvent.KEYCODE_ENTER, 0x28))
-        add(ControllerKeyDef("Backspace", KeyEvent.KEYCODE_DEL, 0x2A))
-
-        // Huruf A - Z
-        for (i in 0 until 26) {
-            val ch = ('A' + i).toString()
-            add(ControllerKeyDef(ch, KeyEvent.KEYCODE_A + i, 0x04 + i))
-        }
-
-        // Angka 1 - 9, 0
-        for (i in 1..9) {
-            add(ControllerKeyDef(i.toString(), KeyEvent.KEYCODE_0 + i, 0x1E + (i - 1)))
-        }
-        add(ControllerKeyDef("0", KeyEvent.KEYCODE_0, 0x27))
-
-        // Tombol fungsi F1 - F12
-        for (i in 1..12) {
-            add(ControllerKeyDef("F$i", KeyEvent.KEYCODE_F1 + (i - 1), 0x3A + (i - 1)))
-        }
+        add(modifierOnlyKey)
+        addAll(specialKeys)
+        addAll(letterKeys)
+        addAll(digitKeys)
+        addAll(functionKeys)
+        addAll(arrowKeys)
     }
 
     private val keyByCode: Map<Int, ControllerKeyDef> = allKeys.associateBy { it.androidKeyCode }
 
     fun findByKeyCode(keyCode: Int): ControllerKeyDef? = keyByCode[keyCode]
+
+    fun findByQuickChar(ch: Char): ControllerKeyDef? {
+        val upper = ch.uppercaseChar()
+        return when (upper) {
+            in 'A'..'Z' -> findByKeyCode(KeyEvent.KEYCODE_A + (upper - 'A'))
+            in '0'..'9' -> findByKeyCode(KeyEvent.KEYCODE_0 + (upper - '0'))
+            else -> null
+        }
+    }
 
     fun indexOfKeyCode(keyCode: Int): Int {
         val idx = allKeys.indexOfFirst { it.androidKeyCode == keyCode }

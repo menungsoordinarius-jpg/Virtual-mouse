@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.text.Editable
 import android.text.InputType
+import android.text.TextUtils
 import android.text.TextWatcher
 import android.view.ContextThemeWrapper
 import android.view.Gravity
@@ -14,8 +15,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
-import android.widget.AdapterView
-import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
@@ -23,7 +22,6 @@ import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
-import android.widget.Spinner
 import android.widget.TextView
 import com.google.android.material.card.MaterialCardView
 
@@ -145,12 +143,76 @@ object ControllerEditorPanelView {
         return Pair(card, updateSelectionState)
     }
 
+    private class BoundedDialogLayout(
+        context: Context,
+        private val maxHeightPx: Int
+    ) : LinearLayout(context) {
+        init {
+            orientation = VERTICAL
+        }
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val hMode = MeasureSpec.getMode(heightMeasureSpec)
+            val hSize = MeasureSpec.getSize(heightMeasureSpec)
+            val capHeight = when (hMode) {
+                MeasureSpec.UNSPECIFIED -> maxHeightPx
+                else -> minOf(maxHeightPx, hSize)
+            }.coerceAtLeast(1)
+
+            val wMode = MeasureSpec.getMode(widthMeasureSpec)
+            val wSize = MeasureSpec.getSize(widthMeasureSpec)
+            val innerW = (wSize - paddingLeft - paddingRight).coerceAtLeast(0)
+            val childWSpec = MeasureSpec.makeMeasureSpec(
+                innerW,
+                if (wMode == MeasureSpec.UNSPECIFIED) MeasureSpec.UNSPECIFIED else MeasureSpec.EXACTLY
+            )
+
+            var fixedHeight = paddingTop + paddingBottom
+            var scrollChild: View? = null
+            for (i in 0 until childCount) {
+                val child = getChildAt(i)
+                if (child.visibility == View.GONE) continue
+                if (child is ScrollView) {
+                    scrollChild = child
+                } else {
+                    measureChildWithMargins(
+                        child,
+                        widthMeasureSpec,
+                        0,
+                        MeasureSpec.makeMeasureSpec(capHeight, MeasureSpec.AT_MOST),
+                        0
+                    )
+                    val lp = child.layoutParams as MarginLayoutParams
+                    fixedHeight += child.measuredHeight + lp.topMargin + lp.bottomMargin
+                }
+            }
+
+            var scrollHeight = 0
+            if (scrollChild != null) {
+                val availForScroll = (capHeight - fixedHeight).coerceAtLeast(0)
+                val lp = scrollChild.layoutParams as MarginLayoutParams
+                val scrollMaxH = (availForScroll - lp.topMargin - lp.bottomMargin).coerceAtLeast(0)
+                scrollChild.measure(
+                    childWSpec,
+                    MeasureSpec.makeMeasureSpec(scrollMaxH, MeasureSpec.AT_MOST)
+                )
+                scrollHeight = scrollChild.measuredHeight + lp.topMargin + lp.bottomMargin
+            }
+
+            val desiredTotalH = (fixedHeight + scrollHeight).coerceAtMost(capHeight)
+            val resolvedW = View.resolveSize(wSize, widthMeasureSpec)
+            val resolvedH = View.resolveSize(desiredTotalH, heightMeasureSpec)
+            setMeasuredDimension(resolvedW, resolvedH)
+        }
+    }
+
     fun createButtonConfigPanel(
         baseContext: Context,
         initialConfig: ControllerButtonConfig,
         onConfigChanged: (ControllerButtonConfig) -> Unit,
         onDelete: (String) -> Unit,
-        onClose: () -> Unit
+        onClose: () -> Unit,
+        maxHeightPx: Int = Int.MAX_VALUE
     ): View {
         val ctx = ContextThemeWrapper(baseContext, R.style.Theme_PointerTest)
         val density = ctx.resources.displayMetrics.density
@@ -158,6 +220,8 @@ object ControllerEditorPanelView {
 
         var working = initialConfig
         var isBinding = true
+        var isClosed = false
+        var isSyncingQuickKey = false
         val finalizePendingEdits = ArrayList<() -> Unit>()
 
         fun hideKeyboard(v: View) {
@@ -175,21 +239,47 @@ object ControllerEditorPanelView {
             strokeColor = Color.parseColor("#55FFFFFF")
         }
 
-        val scroll = ScrollView(ctx)
-        val root = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(14))
-        }
+        val dialogShell = BoundedDialogLayout(ctx, maxHeightPx)
 
+        // Header tetap di atas (tidak ikut tergulir)
+        val headerContainer = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(8))
+        }
         val tvHeader = TextView(ctx).apply {
             text = "Atur Tombol: ${working.label}"
             setTextColor(Color.WHITE)
             textSize = 15f
             paint.isFakeBoldText = true
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
         }
-        root.addView(tvHeader)
+        headerContainer.addView(tvHeader)
+        dialogShell.addView(
+            headerContainer,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        )
+
+        val topDivider = View(ctx).apply {
+            setBackgroundColor(Color.parseColor("#2AFFFFFF"))
+        }
+        dialogShell.addView(
+            topDivider,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1).coerceAtLeast(1))
+        )
+
+        val scroll = ScrollView(ctx).apply {
+            isFillViewport = false
+            isVerticalScrollBarEnabled = true
+            scrollBarStyle = View.SCROLLBARS_INSIDE_OVERLAY
+        }
+        val root = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(12))
+        }
 
         fun updateAndNotify(updated: ControllerButtonConfig) {
+            if (isClosed) return
             val autoLabel = ControllerKeyCatalog.buildDefaultLabel(
                 updated.actionType,
                 updated.keyCode,
@@ -207,7 +297,7 @@ object ControllerEditorPanelView {
             text = "Fungsi Tombol"
             setTextColor(Color.parseColor("#B0B0B5"))
             textSize = 12f
-            setPadding(0, dp(10), 0, dp(4))
+            setPadding(0, dp(4), 0, dp(4))
         }
         root.addView(tvTypeLabel)
 
@@ -243,8 +333,11 @@ object ControllerEditorPanelView {
                 textSize = 12f
                 isAllCaps = false
                 setTextColor(Color.WHITE)
-                minHeight = dp(38)
-                minimumHeight = dp(38)
+                minWidth = 0
+                minimumWidth = 0
+                minHeight = dp(36)
+                minimumHeight = dp(36)
+                setPadding(dp(6), dp(4), dp(6), dp(4))
                 setOnClickListener {
                     if (!isBinding && working.actionType != type) {
                         updateAndNotify(working.copy(actionType = type))
@@ -262,7 +355,7 @@ object ControllerEditorPanelView {
         }
         root.addView(typeRow)
 
-        // Bagian Keyboard (Modifier + Tombol Utama)
+        // Bagian Keyboard (Modifier + Ketik Cepat + Grid Ringkas per Kelompok)
         val modLabel = TextView(ctx).apply {
             text = "Kombinasi Modifier (opsional)"
             setTextColor(Color.parseColor("#B0B0B5"))
@@ -277,6 +370,7 @@ object ControllerEditorPanelView {
         val cbCtrl = CheckBox(ctx).apply {
             text = "Ctrl"
             setTextColor(Color.WHITE)
+            textSize = 12f
             isChecked = working.useCtrl
             setOnCheckedChangeListener { _, checked ->
                 if (!isBinding) updateAndNotify(working.copy(useCtrl = checked))
@@ -285,6 +379,7 @@ object ControllerEditorPanelView {
         val cbShift = CheckBox(ctx).apply {
             text = "Shift"
             setTextColor(Color.WHITE)
+            textSize = 12f
             isChecked = working.useShift
             setOnCheckedChangeListener { _, checked ->
                 if (!isBinding) updateAndNotify(working.copy(useShift = checked))
@@ -293,6 +388,7 @@ object ControllerEditorPanelView {
         val cbAlt = CheckBox(ctx).apply {
             text = "Alt"
             setTextColor(Color.WHITE)
+            textSize = 12f
             isChecked = working.useAlt
             setOnCheckedChangeListener { _, checked ->
                 if (!isBinding) updateAndNotify(working.copy(useAlt = checked))
@@ -303,63 +399,292 @@ object ControllerEditorPanelView {
         modRow.addView(cbAlt)
         keyboardSection.addView(modRow)
 
-        val keyLabel = TextView(ctx).apply {
-            text = "Tombol Keyboard"
+        // Kolom ketik cepat: ketik 1 huruf (A-Z) atau angka (0-9) untuk memilih tombol itu
+        val quickRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(6), 0, dp(6))
+        }
+        val tvQuickLabel = TextView(ctx).apply {
+            text = "Ketik tombol (A-Z / 0-9)"
             setTextColor(Color.parseColor("#B0B0B5"))
             textSize = 12f
-            setPadding(0, dp(6), 0, dp(4))
         }
-        keyboardSection.addView(keyLabel)
+        quickRow.addView(
+            tvQuickLabel,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(8)
+            }
+        )
 
-        val keyNames = ControllerKeyCatalog.allKeys.map { it.label }
-        val spinner = Spinner(ctx).apply {
+        val initialQuickChar = ControllerKeyCatalog.findByKeyCode(working.keyCode)
+            ?.label
+            ?.takeIf { it.length == 1 && (it[0] in 'A'..'Z' || it[0] in '0'..'9') }
+            ?: ""
+
+        val etQuickKey = EditText(ctx).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or
+                InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS or
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            imeOptions = EditorInfo.IME_ACTION_DONE
+            hint = "mis. Z"
+            setText(initialQuickChar)
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.parseColor("#77FFFFFF"))
+            textSize = 13f
+            gravity = Gravity.CENTER
+            isSingleLine = true
+            maxLines = 1
+            setSelectAllOnFocus(true)
+            minWidth = dp(76)
+            minHeight = dp(36)
+            setPadding(dp(8), dp(4), dp(8), dp(4))
             background = GradientDrawable().apply {
-                cornerRadius = dp(10).toFloat()
+                cornerRadius = dp(8).toFloat()
                 setColor(Color.parseColor("#2C2C2E"))
+                setStroke(dp(1), Color.parseColor("#44FFFFFF"))
             }
-            val adapter = object : ArrayAdapter<String>(
-                ctx,
-                android.R.layout.simple_spinner_item,
-                keyNames
-            ) {
-                override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-                    val v = super.getView(position, convertView, parent) as TextView
-                    v.setTextColor(Color.WHITE)
-                    v.textSize = 13f
-                    v.setPadding(dp(10), dp(8), dp(10), dp(8))
-                    return v
-                }
+        }
+        quickRow.addView(
+            etQuickKey,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        )
+        keyboardSection.addView(quickRow)
 
-                override fun getDropDownView(position: Int, convertView: View?, parent: ViewGroup): View {
-                    val v = super.getDropDownView(position, convertView, parent) as TextView
-                    v.setTextColor(Color.WHITE)
-                    v.setBackgroundColor(Color.parseColor("#242428"))
-                    v.textSize = 14f
-                    v.setPadding(dp(12), dp(10), dp(12), dp(10))
-                    return v
+        val keyChipButtons = LinkedHashMap<Int, Button>()
+
+        fun syncQuickFieldToKey(keyCode: Int) {
+            val def = ControllerKeyCatalog.findByKeyCode(keyCode)
+            val quickText = def?.label
+                ?.takeIf { it.length == 1 && (it[0] in 'A'..'Z' || it[0] in '0'..'9') }
+                ?: ""
+            if (etQuickKey.text?.toString() != quickText) {
+                isSyncingQuickKey = true
+                etQuickKey.setText(quickText)
+                if (quickText.isNotEmpty()) {
+                    etQuickKey.setSelection(quickText.length)
+                }
+                isSyncingQuickKey = false
+            }
+        }
+
+        fun refreshKeyGridHighlight() {
+            for ((code, btn) in keyChipButtons) {
+                val active = (code == working.keyCode)
+                btn.background = GradientDrawable().apply {
+                    cornerRadius = dp(8).toFloat()
+                    setColor(Color.parseColor(if (active) "#3E91FF" else "#2C2C2E"))
+                    if (active) {
+                        setStroke(dp(1), Color.parseColor("#99FFFFFF"))
+                    }
                 }
             }
-            adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
-            this.adapter = adapter
-            setSelection(ControllerKeyCatalog.indexOfKeyCode(working.keyCode))
-            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-                override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
-                    if (isBinding) return
-                    val chosen = ControllerKeyCatalog.allKeys.getOrNull(pos) ?: return
-                    if (chosen.androidKeyCode != working.keyCode) {
-                        updateAndNotify(working.copy(keyCode = chosen.androidKeyCode))
+        }
+
+        fun selectKeyboardKey(keyCode: Int, updateQuickField: Boolean) {
+            if (!isBinding && working.keyCode != keyCode) {
+                updateAndNotify(working.copy(keyCode = keyCode))
+            }
+            refreshKeyGridHighlight()
+            if (updateQuickField) {
+                syncQuickFieldToKey(keyCode)
+            }
+        }
+
+        var lastTypedStart = -1
+        var lastTypedCount = 0
+        etQuickKey.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                lastTypedStart = start
+                lastTypedCount = count
+            }
+
+            override fun afterTextChanged(s: Editable?) {
+                if (isSyncingQuickKey || isBinding) return
+                val raw = s?.toString() ?: return
+                if (raw.isEmpty()) return
+
+                var matched: ControllerKeyDef? = null
+                if (lastTypedCount > 0 && lastTypedStart >= 0 && lastTypedStart + lastTypedCount <= raw.length) {
+                    val inserted = raw.substring(lastTypedStart, lastTypedStart + lastTypedCount)
+                    for (i in inserted.length - 1 downTo 0) {
+                        val candidate = ControllerKeyCatalog.findByQuickChar(inserted[i])
+                        if (candidate != null) {
+                            matched = candidate
+                            break
+                        }
+                    }
+                }
+                if (matched == null) {
+                    for (i in raw.length - 1 downTo 0) {
+                        val candidate = ControllerKeyCatalog.findByQuickChar(raw[i])
+                        if (candidate != null) {
+                            matched = candidate
+                            break
+                        }
                     }
                 }
 
-                override fun onNothingSelected(parent: AdapterView<*>?) {}
+                if (matched != null) {
+                    selectKeyboardKey(matched.androidKeyCode, updateQuickField = false)
+                    val normalized = matched.label
+                    if (raw != normalized) {
+                        isSyncingQuickKey = true
+                        etQuickKey.setText(normalized)
+                        etQuickKey.setSelection(normalized.length)
+                        isSyncingQuickKey = false
+                    }
+                } else {
+                    isSyncingQuickKey = true
+                    etQuickKey.setText("")
+                    isSyncingQuickKey = false
+                }
+            }
+        })
+        etQuickKey.setOnEditorActionListener { v, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                v.clearFocus()
+                hideKeyboard(v)
+                true
+            } else {
+                false
             }
         }
-        keyboardSection.addView(
-            spinner,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(42))
+
+        fun addKeyGroupGrid(
+            title: String,
+            items: List<Pair<ControllerKeyDef, String>>,
+            columns: Int
+        ) {
+            val tvGroup = TextView(ctx).apply {
+                text = title
+                setTextColor(Color.parseColor("#B0B0B5"))
+                textSize = 11f
+                paint.isFakeBoldText = true
+                setPadding(0, dp(6), 0, dp(3))
+            }
+            keyboardSection.addView(tvGroup)
+
+            val gap = dp(3)
+            var index = 0
+            while (index < items.size) {
+                val row = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                }
+                for (col in 0 until columns) {
+                    if (index < items.size) {
+                        val (def, displayLabel) = items[index]
+                        index++
+                        val chip = Button(ctx).apply {
+                            text = displayLabel
+                            textSize = if (displayLabel.length > 5) 10f else 11f
+                            isAllCaps = false
+                            setTextColor(Color.WHITE)
+                            maxLines = 1
+                            ellipsize = TextUtils.TruncateAt.END
+                            minWidth = 0
+                            minimumWidth = 0
+                            minHeight = dp(33)
+                            minimumHeight = dp(33)
+                            setPadding(dp(2), dp(2), dp(2), dp(2))
+                            setOnClickListener {
+                                hideKeyboard(etQuickKey)
+                                etQuickKey.clearFocus()
+                                selectKeyboardKey(def.androidKeyCode, updateQuickField = true)
+                            }
+                        }
+                        keyChipButtons[def.androidKeyCode] = chip
+                        row.addView(
+                            chip,
+                            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                                if (col < columns - 1) marginEnd = gap
+                            }
+                        )
+                    } else {
+                        val spacer = View(ctx)
+                        row.addView(
+                            spacer,
+                            LinearLayout.LayoutParams(0, dp(33), 1f).apply {
+                                if (col < columns - 1) marginEnd = gap
+                            }
+                        )
+                    }
+                }
+                keyboardSection.addView(
+                    row,
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        bottomMargin = gap
+                    }
+                )
+            }
+        }
+
+        addKeyGroupGrid(
+            title = "Huruf (A-Z)",
+            items = ControllerKeyCatalog.letterKeys.map { it to it.label },
+            columns = 6
         )
+        addKeyGroupGrid(
+            title = "Angka (0-9)",
+            items = ControllerKeyCatalog.digitKeys.map { it to it.label },
+            columns = 5
+        )
+        addKeyGroupGrid(
+            title = "F1-F12",
+            items = ControllerKeyCatalog.functionKeys.map { it to it.label },
+            columns = 4
+        )
+        addKeyGroupGrid(
+            title = "Panah",
+            items = ControllerKeyCatalog.arrowKeys.map { def ->
+                val chipText = when (def.androidKeyCode) {
+                    android.view.KeyEvent.KEYCODE_DPAD_LEFT -> "← Kiri"
+                    android.view.KeyEvent.KEYCODE_DPAD_UP -> "↑ Atas"
+                    android.view.KeyEvent.KEYCODE_DPAD_DOWN -> "↓ Bawah"
+                    android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> "→ Kanan"
+                    else -> def.label
+                }
+                def to chipText
+            },
+            columns = 4
+        )
+        addKeyGroupGrid(
+            title = "Khusus",
+            items = ControllerKeyCatalog.specialKeys.map { it to it.label },
+            columns = 4
+        )
+
+        val modOnlyDef = ControllerKeyCatalog.modifierOnlyKey
+        val btnModOnly = Button(ctx).apply {
+            text = modOnlyDef.label
+            textSize = 11f
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = dp(33)
+            minimumHeight = dp(33)
+            setPadding(dp(8), dp(2), dp(8), dp(2))
+            setOnClickListener {
+                hideKeyboard(etQuickKey)
+                etQuickKey.clearFocus()
+                selectKeyboardKey(modOnlyDef.androidKeyCode, updateQuickField = true)
+            }
+        }
+        keyChipButtons[modOnlyDef.androidKeyCode] = btnModOnly
+        keyboardSection.addView(
+            btnModOnly,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(2)
+            }
+        )
+
         root.addView(keyboardSection)
         refreshTypeHighlight()
+        refreshKeyGridHighlight()
 
         // Ukuran Tombol: kolom angka custom (40-400 dp) + slider cepat (40-120 dp)
         val sizeHeaderRow = LinearLayout(ctx).apply {
@@ -389,7 +714,7 @@ object ControllerEditorPanelView {
             gravity = Gravity.CENTER
             setSelectAllOnFocus(true)
             minWidth = dp(68)
-            minHeight = dp(38)
+            minHeight = dp(36)
             setPadding(dp(8), dp(4), dp(8), dp(4))
             background = GradientDrawable().apply {
                 cornerRadius = dp(8).toFloat()
@@ -399,6 +724,7 @@ object ControllerEditorPanelView {
         }
 
         fun applySizeDp(newSize: Int, updateFieldText: Boolean) {
+            if (isClosed) return
             val clamped = newSize.coerceIn(
                 ControllerButtonConfig.MIN_SIZE_DP,
                 ControllerButtonConfig.MAX_SIZE_DP
@@ -511,52 +837,101 @@ object ControllerEditorPanelView {
         }
         root.addView(seekAlpha)
 
-        // Tombol Bawah: Hapus & Tutup
-        val footer = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(12), 0, 0)
-        }
+        // Hapus Tombol di dalam area gulir (Batal & Selesai tetap di footer bawah)
         val btnDelete = Button(ctx).apply {
             text = "Hapus Tombol"
             textSize = 12f
             isAllCaps = false
             setTextColor(Color.WHITE)
+            minHeight = dp(38)
+            minimumHeight = dp(38)
             background = GradientDrawable().apply {
                 cornerRadius = dp(12).toFloat()
                 setColor(Color.parseColor("#B91C1C"))
             }
             setOnClickListener {
+                isClosed = true
                 hideKeyboard(this)
                 onDelete(working.id)
             }
         }
-        val btnClose = Button(ctx).apply {
-            text = "Tutup"
-            textSize = 12f
+        root.addView(
+            btnDelete,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(12)
+            }
+        )
+
+        scroll.addView(root)
+        dialogShell.addView(
+            scroll,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        )
+
+        // Footer Tetap di Bawah (Batal & Selesai, tidak ikut tergulir)
+        val bottomDivider = View(ctx).apply {
+            setBackgroundColor(Color.parseColor("#2AFFFFFF"))
+        }
+        dialogShell.addView(
+            bottomDivider,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1).coerceAtLeast(1))
+        )
+
+        val footer = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(16), dp(10), dp(16), dp(12))
+        }
+        val btnCancel = Button(ctx).apply {
+            text = "Batal"
+            textSize = 13f
             isAllCaps = false
             setTextColor(Color.WHITE)
+            minHeight = dp(40)
+            minimumHeight = dp(40)
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(Color.parseColor("#2C2C2E"))
+            }
+            setOnClickListener {
+                isClosed = true
+                onConfigChanged(initialConfig)
+                hideKeyboard(this)
+                onClose()
+            }
+        }
+        val btnDone = Button(ctx).apply {
+            text = "Selesai"
+            textSize = 13f
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            minHeight = dp(40)
+            minimumHeight = dp(40)
             background = GradientDrawable().apply {
                 cornerRadius = dp(12).toFloat()
                 setColor(Color.parseColor("#3E91FF"))
             }
             setOnClickListener {
                 finalizePendingEdits.forEach { it() }
+                isClosed = true
+                onConfigChanged(working)
                 hideKeyboard(this)
                 onClose()
             }
         }
         footer.addView(
-            btnDelete,
-            LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(6) }
+            btnCancel,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) }
         )
         footer.addView(
-            btnClose,
-            LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginStart = dp(6) }
+            btnDone,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(6) }
         )
-        root.addView(footer)
+        dialogShell.addView(
+            footer,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        )
 
-        scroll.addView(root)
-        card.addView(scroll)
+        card.addView(dialogShell)
         isBinding = false
         return card
     }

@@ -62,12 +62,12 @@
     <string name="app_mouse_cursor_size_value">%d%%</string>
 
     <string name="settings_system_mouse_header">Pengaturan Mouse Bawaan Sistem Android</string>
-    <string name="system_mouse_uhid_warn_controller_off">UHID belum siap: nyalakan Controller (ON) agar mouse virtual UHID aktif. Mode tetap di Mouse Sistem.</string>
+    <string name="system_mouse_uhid_warn_pointer_stopped">UHID belum aktif: tekan Mulai Pointer agar mouse virtual UHID berjalan (tidak perlu Controller ON).</string>
     <string name="system_mouse_uhid_warn_edit_mode">UHID dijeda selama mode Edit Controller. Selesaikan Edit agar mouse sistem aktif kembali.</string>
     <string name="system_mouse_uhid_warn_no_shizuku">UHID belum siap: Shizuku belum berjalan atau belum diberi izin.</string>
     <string name="system_mouse_uhid_warn_pending">UHID belum siap: menunggu perangkat mouse virtual UHID tersambung di UserService.</string>
     <string name="system_mouse_touch_lock">Kunci sentuh (eksperimental)</string>
-    <string name="system_mouse_touch_lock_helper">Mengunci layar sentuh (EVIOCGRAB) saat Mouse Sistem berjalan dan Controller ON tanpa TouchZone. Sentuhan pada area keyboard dan tepi layar dapat diteruskan ke Android.</string>
+    <string name="system_mouse_touch_lock_helper">Mengunci layar sentuh saat Mouse Sistem berjalan (EVIOCGRAB, tanpa TouchZone). Sentuhan pada area keyboard dan tepi layar tetap dapat diteruskan ke Android.</string>
     <string name="system_mouse_touch_lock_warning">Layar tidak merespons sentuhan biasa saat aktif. Goyang HP untuk berhenti.</string>
     <string name="system_mouse_touch_lock_forward_keyboard">Teruskan sentuhan keyboard</string>
     <string name="system_mouse_touch_lock_forward_keyboard_helper">Jari yang mulai di area keyboard (standar maupun melayang, termasuk handle geser dan ubah ukuran) diteruskan ke Android.</string>
@@ -96,7 +96,7 @@
     <string name="controller_double_tap_wait">Waktu tunggu ketuk 2x</string>
     <string name="controller_double_tap_wait_value">%d ms</string>
     <string name="controller_click_mode_helper">Ketuk 2x: ketuk = klik kiri, ketuk dua kali = klik kanan. Instan: ketuk 1 jari = klik kiri langsung, ketuk 2 jari = klik kanan.</string>
-    <string name="controller_helper">Atur tombol melayang, joystick WASD, dan skala tombol controller. Mouse virtual UHID aktif saat mode Mouse Sistem dipilih dan Controller ON.</string>
+    <string name="controller_helper">Atur tombol melayang, joystick WASD, dan skala tombol controller. Keyboard UHID dan tombol/joystick hanya aktif saat Controller ON; mouse virtual UHID tetap berjalan otomatis di mode Mouse Sistem.</string>
 
     <string name="section_general_settings">Pengaturan Umum</string>
     <string name="option_shake_to_stop">Goyang untuk berhenti</string>

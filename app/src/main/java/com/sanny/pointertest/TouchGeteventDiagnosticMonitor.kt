@@ -68,8 +68,7 @@ class TouchGeteventDiagnosticMonitor(
         hitTestMode = RawTouchGestureProcessor.SlotHitTestMode.IGNORE_CONTROLLER_AND_KEYBOARD,
         callbacks = object : RawTouchGestureProcessor.Callbacks {
             override fun canEmitRawMouseMove(): Boolean {
-                return ControllerStateController.isControllerOn.value &&
-                    !ControllerStateController.isEditMode.value &&
+                return !ControllerStateController.isEditMode.value &&
                     ControllerStateController.isUhidMouseActive.value &&
                     ControllerStateController.isRawTouchMouseActive.value &&
                     PointerModeController.mode.value == PointerMode.MOUSE &&

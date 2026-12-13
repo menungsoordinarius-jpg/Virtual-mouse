@@ -48,11 +48,6 @@ object ControllerStateController {
     fun setControllerOn(on: Boolean) {
         _isControllerOn.value = on
         if (!on) {
-            _isUhidHardwareReady.value = false
-            _isUhidMouseActive.value = false
-            _isRawTouchMouseActive.value = false
-            _isTouchLockGrabActive.value = false
-            _hasRawTouchFingerDown.value = false
             _controllerButtonRects.value = emptyList()
             rawControllerTargets = emptyList()
             if (!_isEditMode.value) {
@@ -78,7 +73,6 @@ object ControllerStateController {
     fun setUhidMouseActive(active: Boolean) {
         _isUhidHardwareReady.value = active
         _isUhidMouseActive.value = active &&
-            _isControllerOn.value &&
             !_isEditMode.value &&
             (PointerModeController.appMode.value == PointerAppMode.SYSTEM_MOUSE)
         if (!active) {
@@ -90,7 +84,6 @@ object ControllerStateController {
 
     fun syncUhidMouseRoutingForAppMode(appMode: PointerAppMode) {
         val active = _isUhidHardwareReady.value &&
-            _isControllerOn.value &&
             !_isEditMode.value &&
             (appMode == PointerAppMode.SYSTEM_MOUSE)
         _isUhidMouseActive.value = active

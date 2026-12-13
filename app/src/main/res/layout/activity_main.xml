@@ -1239,7 +1239,7 @@
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
                                 android:tag="system_mouse_uhid_warning"
-                                android:text="@string/system_mouse_uhid_warn_controller_off"
+                                android:text="@string/system_mouse_uhid_warn_pointer_stopped"
                                 android:textColor="@color/oneui_chip_warn_text"
                                 android:textSize="12sp"
                                 android:textStyle="bold" />

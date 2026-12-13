@@ -92,55 +92,51 @@ class ControllerService : Service() {
         }
 
         fun sendUhidMouseMove(dx: Float, dy: Float) {
-            val svc = activeInstance ?: return
-            if (svc.isServiceDestroyed) return
-            svc.dispatcher.sendRelativeMouseMove(dx, dy)
+            ControllerInputHub.getIfCreated()?.sendRelativeMouseMove(dx, dy)
         }
 
         fun setUhidTouchMouseButton(button: Int, down: Boolean) {
-            val svc = activeInstance ?: return
-            if (svc.isServiceDestroyed) return
-            svc.dispatcher.setTouchMouseButton(button, down)
+            ControllerInputHub.getIfCreated()?.setTouchMouseButton(button, down)
         }
 
         suspend fun setUhidTouchMouseButtonSync(button: Int, down: Boolean): Boolean {
-            val svc = activeInstance ?: return false
-            if (svc.isServiceDestroyed) return false
-            return svc.dispatcher.sendTouchMouseButtonBlocking(button, down)
+            return ControllerInputHub.getIfCreated()?.sendTouchMouseButtonBlocking(button, down) ?: false
         }
 
         fun sendUhidMouseWheel(vScroll: Float) {
-            val svc = activeInstance ?: return
-            if (svc.isServiceDestroyed) return
-            svc.dispatcher.sendMouseWheel(vScroll)
+            ControllerInputHub.getIfCreated()?.sendMouseWheel(vScroll)
         }
 
         fun releaseJoystickKeysOnSafetyStop() {
-            val svc = activeInstance ?: return
-            if (svc.isServiceDestroyed) return
-            svc.mainHandler.post {
-                if (!svc.isServiceDestroyed) {
-                    svc.overlayManager.resetAllJoysticksVisuals()
-                    svc.dispatcher.releaseAllJoystickKeys()
+            val hub = ControllerInputHub.getIfCreated() ?: return
+            val svc = activeInstance
+            if (svc != null && !svc.isServiceDestroyed) {
+                svc.mainHandler.post {
+                    if (!svc.isServiceDestroyed) {
+                        svc.overlayManager.resetAllJoysticksVisuals()
+                        hub.releaseAllJoystickKeys()
+                    }
                 }
+            } else {
+                hub.releaseAllJoystickKeys()
             }
         }
 
         fun releaseTouchLockAndSafetyStop() {
-            val svc = activeInstance ?: return
-            if (svc.isServiceDestroyed) return
-            svc.dispatcher.releaseTouchLockAndInputsOnSafetyStop()
-            svc.mainHandler.post {
-                if (!svc.isServiceDestroyed) {
-                    svc.overlayManager.resetAllJoysticksVisuals()
+            val hub = ControllerInputHub.getIfCreated() ?: return
+            hub.releaseTouchLockAndInputsOnSafetyStop()
+            val svc = activeInstance
+            if (svc != null && !svc.isServiceDestroyed) {
+                svc.mainHandler.post {
+                    if (!svc.isServiceDestroyed) {
+                        svc.overlayManager.resetAllJoysticksVisuals()
+                    }
                 }
             }
         }
 
         fun releaseTouchLockOnPointerStop() {
-            val svc = activeInstance ?: return
-            if (svc.isServiceDestroyed) return
-            svc.dispatcher.releaseTouchLockOnlyOnPointerStop()
+            ControllerInputHub.getIfCreated()?.releaseTouchLockOnlyOnPointerStop()
         }
     }
 
@@ -171,7 +167,7 @@ class ControllerService : Service() {
         displayManager = getSystemService(DisplayManager::class.java)
         displayManager?.registerDisplayListener(displayListener, mainHandler)
 
-        dispatcher = ControllerInputDispatcher(applicationContext)
+        dispatcher = ControllerInputHub.get(applicationContext)
         overlayManager = ControllerOverlayManager(this, dispatcher)
         updateScreenSize()
 
@@ -241,19 +237,20 @@ class ControllerService : Service() {
         try {
             displayManager?.unregisterDisplayListener(displayListener)
         } catch (_: Throwable) {}
-        dispatcher.releaseAllPressed()
-        dispatcher.destroy()
+        dispatcher.setEditModeSuspended(false)
+        dispatcher.deactivateController()
         overlayManager.hideAll()
         ControllerStateController.setEditMode(false)
         ControllerStateController.setControllerOn(false)
         serviceScope.cancel()
-        Logger.log("Controller", "ControllerService dihentikan; semua tombol dilepas & UHID ditutup.")
+        Logger.log("Controller", "ControllerService dihentikan; semua tombol controller dilepas & keyboard UHID ditutup.")
         super.onDestroy()
     }
 
     private fun handleTurnOn() {
         ControllerStateController.setEditMode(false)
         ControllerStateController.setControllerOn(true)
+        dispatcher.setEditModeSuspended(false)
         dispatcher.activateController()
         overlayManager.show(editMode = false)
         updateNotification()
@@ -271,8 +268,9 @@ class ControllerService : Service() {
     }
 
     private fun handleEnterEditMode() {
-        // Wajib lepaskan semua tombol & nonaktifkan UHID selama mode edit
+        // Wajib lepaskan semua tombol & jeda UHID selama mode edit
         overlayManager.resetAllJoysticksVisuals()
+        dispatcher.setEditModeSuspended(true)
         dispatcher.deactivateController()
         ControllerStateController.setEditMode(true)
         ControllerStateController.setInputModeLabel("Mode Edit")
@@ -283,7 +281,8 @@ class ControllerService : Service() {
 
     private fun handleExitEditMode() {
         overlayManager.resetAllJoysticksVisuals()
-        dispatcher.releaseAllPressed()
+        dispatcher.releaseControllerOnlyInputs()
+        dispatcher.setEditModeSuspended(false)
         ControllerStateController.setEditMode(false)
         if (ControllerStateController.isControllerOn.value) {
             dispatcher.activateController()

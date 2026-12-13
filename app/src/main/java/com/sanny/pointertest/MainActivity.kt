@@ -655,6 +655,7 @@ class MainActivity : AppCompatActivity() {
                     )
                     binding.btnTogglePointer.text = getString(R.string.action_start_pointer)
                 }
+                updateModeWarnings()
             }
         }
 
@@ -966,9 +967,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateModeWarnings(appMode: PointerAppMode = PointerModeController.appMode.value) {
         val shizukuReady = PointerModeController.isShizukuReady()
-        val controllerOn = ControllerStateController.isControllerOn.value
+        val pointerRunning = PointerServiceController.isServiceRunning.value
         val editMode = ControllerStateController.isEditMode.value
-        val uhidReady = ControllerStateController.isUhidHardwareReady.value && controllerOn && !editMode
+        val uhidReady = ControllerStateController.isUhidHardwareReady.value && !editMode
 
         binding.tvSystemMouseCardWarning.visibility =
             if (appMode == PointerAppMode.SYSTEM_MOUSE && !uhidReady) View.VISIBLE else View.GONE
@@ -977,8 +978,8 @@ class MainActivity : AppCompatActivity() {
             if (!uhidReady) View.VISIBLE else View.GONE
         binding.tvSystemMouseUhidWarning.text = when {
             !shizukuReady -> getString(R.string.system_mouse_uhid_warn_no_shizuku)
-            !controllerOn -> getString(R.string.system_mouse_uhid_warn_controller_off)
             editMode -> getString(R.string.system_mouse_uhid_warn_edit_mode)
+            !pointerRunning -> getString(R.string.system_mouse_uhid_warn_pointer_stopped)
             else -> getString(R.string.system_mouse_uhid_warn_pending)
         }
 
