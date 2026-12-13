@@ -1962,30 +1962,63 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
             return res.toString()
         }
 
-        var receivedSc: Any? = null
+        val receivedControls = ArrayList<Any>()
         var tx: Any? = null
         try {
             val scClass = Class.forName("android.view.SurfaceControl")
             payload.classLoader = scClass.classLoader
+
             @Suppress("DEPRECATION", "UNCHECKED_CAST")
-            receivedSc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                payload.getParcelable("surfaceControl", scClass as Class<Parcelable>)
+            val batchList: ArrayList<Parcelable>? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                payload.getParcelableArrayList("surfaceControls", scClass as Class<Parcelable>)
             } else {
-                payload.getParcelable("surfaceControl")
+                payload.getParcelableArrayList("surfaceControls")
             }
 
-            if (receivedSc == null) {
+            if (!batchList.isNullOrEmpty()) {
+                for (item in batchList) {
+                    if (item != null) receivedControls.add(item)
+                }
+            } else {
+                @Suppress("DEPRECATION", "UNCHECKED_CAST")
+                val single: Any? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    payload.getParcelable("surfaceControl", scClass as Class<Parcelable>)
+                } else {
+                    payload.getParcelable("surfaceControl")
+                }
+                if (single != null) {
+                    receivedControls.add(single)
+                }
+            }
+
+            if (receivedControls.isEmpty()) {
                 res.put("success", false)
-                res.put("error", "NullPointerException: SurfaceControl null setelah diterima lewat Binder di proses Shizuku.")
+                res.put("error", "NullPointerException: SurfaceControl null/kosong setelah diterima lewat Binder di proses Shizuku.")
                 return res.toString()
             }
 
-            val isValid = try {
-                scClass.getMethod("isValid").invoke(receivedSc) as? Boolean
+            val isValidMethod = try {
+                scClass.getMethod("isValid")
             } catch (_: Throwable) {
                 null
             }
-            if (isValid == false) {
+            val validControls = ArrayList<Any>(receivedControls.size)
+            for (sc in receivedControls) {
+                val valid = if (isValidMethod != null) {
+                    try {
+                        (isValidMethod.invoke(sc) as? Boolean) != false
+                    } catch (_: Throwable) {
+                        true
+                    }
+                } else {
+                    true
+                }
+                if (valid) {
+                    validControls.add(sc)
+                }
+            }
+
+            if (validControls.isEmpty()) {
                 res.put("success", false)
                 res.put("error", "IllegalStateException: SurfaceControl di UserService tidak valid (isValid() == false).")
                 return res.toString()
@@ -2020,13 +2053,16 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
                 return res.toString()
             }
 
-            setSkipMethod.invoke(tx, receivedSc, skip)
+            for (sc in validControls) {
+                setSkipMethod.invoke(tx, sc, skip)
+            }
             txClass.getMethod("apply").invoke(tx)
 
             res.put("success", true)
+            res.put("count", validControls.size)
             res.put(
                 "detail",
-                "SurfaceControl.Transaction.setSkipScreenshot(sc, $skip).apply() berhasil di proses Shizuku (uid=$uid, pid=$pid, isValid=${isValid ?: "?"})."
+                "SurfaceControl.Transaction.setSkipScreenshot(sc x${validControls.size}, $skip).apply() berhasil di proses Shizuku (uid=$uid, pid=$pid)."
             )
             return res.toString()
         } catch (t: Throwable) {
@@ -2047,9 +2083,9 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
                 } catch (_: Throwable) {
                 }
             }
-            if (receivedSc != null) {
+            for (sc in receivedControls) {
                 try {
-                    receivedSc.javaClass.getMethod("release").invoke(receivedSc)
+                    sc.javaClass.getMethod("release").invoke(sc)
                 } catch (_: Throwable) {
                 }
             }

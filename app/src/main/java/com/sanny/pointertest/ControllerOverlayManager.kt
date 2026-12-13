@@ -54,6 +54,28 @@ class ControllerOverlayManager(
     private var selectedButtonId: String? = null
     private var selectedElementType: SelectedElementType? = null
 
+    private val recordHideHelper = ControllerRecordHideHelper(context) {
+        collectAllAttachedOverlayViews()
+    }
+
+    private fun collectAllAttachedOverlayViews(): List<View> {
+        val list = ArrayList<View>(attachedButtons.size + attachedJoysticks.size + 3)
+        for (attached in attachedButtons.values) {
+            list.add(attached.view)
+        }
+        for (attached in attachedJoysticks.values) {
+            list.add(attached.view)
+        }
+        toolbarView?.let { list.add(it) }
+        addChooserView?.let { list.add(it) }
+        configPanelView?.let { list.add(it) }
+        return list
+    }
+
+    fun onHideFromRecordingChanged(enabled: Boolean) {
+        recordHideHelper.onHideSettingChanged(enabled)
+    }
+
     fun updateScreenSize(width: Int, height: Int) {
         screenWidth = width.coerceAtLeast(1)
         screenHeight = height.coerceAtLeast(1)
@@ -62,6 +84,7 @@ class ControllerOverlayManager(
             syncButtons(ControllerConfigStore.ensureLoaded(context))
             syncJoysticks(ControllerConfigStore.ensureJoysticksLoaded(context))
             clampToolbarPosition()
+            recordHideHelper.scheduleReapplyAllActiveViews()
         }
     }
 
@@ -85,6 +108,7 @@ class ControllerOverlayManager(
         } else {
             removeToolbar()
         }
+        recordHideHelper.startOrRefreshSession()
     }
 
     fun hideAll() {
@@ -92,6 +116,7 @@ class ControllerOverlayManager(
         isEditMode = false
         selectedButtonId = null
         selectedElementType = null
+        recordHideHelper.onControllerHidden()
         closeAddChooser()
         closeConfigPanel()
         removeToolbar()
@@ -144,6 +169,7 @@ class ControllerOverlayManager(
                 }
             }
         }
+        recordHideHelper.startOrRefreshSession()
     }
 
     fun onButtonsChanged(list: List<ControllerButtonConfig>) {
@@ -235,6 +261,7 @@ class ControllerOverlayManager(
                     existing.lp.y = targetY
                     try {
                         existing.wm.updateViewLayout(existing.view, existing.lp)
+                        recordHideHelper.protectUpdatedWindow(existing.view)
                     } catch (_: Throwable) {}
                 }
             } else {
@@ -262,10 +289,15 @@ class ControllerOverlayManager(
                 try {
                     wm.addView(view, lp)
                     attachedButtons[cfg.id] = AttachedButton(view, lp, wm)
+                    recordHideHelper.protectNewWindow(view)
                 } catch (t: Throwable) {
                     Logger.log("Controller", "Gagal memasang tombol ${cfg.label}: ${t.message}")
                 }
             }
+        }
+
+        if (toRemove.isNotEmpty()) {
+            recordHideHelper.scheduleReapplyAllActiveViews()
         }
 
         toolbarSelectionUpdater?.invoke(selectedButtonId != null)
@@ -337,6 +369,7 @@ class ControllerOverlayManager(
                     existing.lp.y = targetY
                     try {
                         existing.wm.updateViewLayout(existing.view, existing.lp)
+                        recordHideHelper.protectUpdatedWindow(existing.view)
                     } catch (_: Throwable) {}
                 }
             } else {
@@ -367,10 +400,15 @@ class ControllerOverlayManager(
                 try {
                     wm.addView(view, lp)
                     attachedJoysticks[cfg.id] = AttachedJoystick(view, lp, wm)
+                    recordHideHelper.protectNewWindow(view)
                 } catch (t: Throwable) {
                     Logger.log("Controller", "Gagal memasang joystick WASD: ${t.message}")
                 }
             }
+        }
+
+        if (toRemove.isNotEmpty()) {
+            recordHideHelper.scheduleReapplyAllActiveViews()
         }
 
         toolbarSelectionUpdater?.invoke(selectedButtonId != null)
@@ -460,6 +498,7 @@ class ControllerOverlayManager(
                     attached.lp.y = (attached.lp.y + dy.toInt()).coerceIn(0, maxY)
                     try {
                         attached.wm.updateViewLayout(attached.view, attached.lp)
+                        recordHideHelper.protectUpdatedWindow(attached.view)
                     } catch (_: Throwable) {}
                 }
             }
@@ -508,6 +547,7 @@ class ControllerOverlayManager(
                     attached.lp.y = (attached.lp.y + dy.toInt()).coerceIn(0, maxY)
                     try {
                         attached.wm.updateViewLayout(attached.view, attached.lp)
+                        recordHideHelper.protectUpdatedWindow(attached.view)
                     } catch (_: Throwable) {}
                 }
             }
@@ -597,6 +637,7 @@ class ControllerOverlayManager(
                 lp.y = (lp.y + dy.toInt()).coerceIn(0, maxY)
                 try {
                     toolbarWm?.updateViewLayout(tv, lp)
+                    recordHideHelper.protectUpdatedWindow(tv)
                 } catch (_: Throwable) {}
             }
         )
@@ -622,6 +663,7 @@ class ControllerOverlayManager(
             toolbarWm = wm
             toolbarSelectionUpdater = selectionUpdater
             selectionUpdater(selectedButtonId != null)
+            recordHideHelper.protectNewWindow(view)
         } catch (t: Throwable) {
             Logger.log("Controller", "Gagal memasang toolbar edit: ${t.message}")
         }
@@ -684,6 +726,7 @@ class ControllerOverlayManager(
             wm.addView(chooser, lp)
             addChooserView = chooser
             addChooserWm = wm
+            recordHideHelper.protectNewWindow(chooser)
         } catch (t: Throwable) {
             Logger.log("Controller", "Gagal membuka pemilih elemen controller: ${t.message}")
         }
@@ -709,6 +752,7 @@ class ControllerOverlayManager(
         lp.y = lp.y.coerceIn(0, maxY)
         try {
             wm.updateViewLayout(tv, lp)
+            recordHideHelper.protectUpdatedWindow(tv)
         } catch (_: Throwable) {}
     }
 
@@ -779,6 +823,7 @@ class ControllerOverlayManager(
             wm.addView(panel, lp)
             configPanelView = panel
             configPanelWm = wm
+            recordHideHelper.protectNewWindow(panel)
         } catch (t: Throwable) {
             Logger.log("Controller", "Gagal membuka panel atur tombol: ${t.message}")
         }
@@ -820,6 +865,7 @@ class ControllerOverlayManager(
             wm.addView(panel, lp)
             configPanelView = panel
             configPanelWm = wm
+            recordHideHelper.protectNewWindow(panel)
         } catch (t: Throwable) {
             Logger.log("Controller", "Gagal membuka panel skala tombol: ${t.message}")
         }
@@ -879,6 +925,7 @@ class ControllerOverlayManager(
             wm.addView(panel, lp)
             configPanelView = panel
             configPanelWm = wm
+            recordHideHelper.protectNewWindow(panel)
         } catch (t: Throwable) {
             Logger.log("Controller", "Gagal membuka panel atur joystick: ${t.message}")
         }

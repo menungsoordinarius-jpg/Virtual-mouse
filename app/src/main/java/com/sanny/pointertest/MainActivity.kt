@@ -49,6 +49,7 @@ class MainActivity : AppCompatActivity() {
     private var isUpdatingSystemTouchLockSwitch = false
     private var isUpdatingForwardKeyboardSwitch = false
     private var isUpdatingForwardEdgesSwitch = false
+    private var isUpdatingHideControllerSwitch = false
 
     private val overlayPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -161,6 +162,7 @@ class MainActivity : AppCompatActivity() {
         updateClickModeSelection(ClickModeSettings.read(this))
         updateCameraSensitivityUi(ControllerConfigStore.cameraSensitivity.value)
         updateButtonScaleUi(ControllerConfigStore.buttonScalePercent.value)
+        updateHideControllerSwitch(ControllerConfigStore.hideFromRecording.value)
         updateUhidClickModeUi(ControllerConfigStore.uhidClickMode.value)
         updateUhidDoubleTapWaitUi(ControllerConfigStore.uhidDoubleTapWaitMs.value)
         updateSystemTouchLockSwitch(ControllerConfigStore.systemTouchLockEnabled.value)
@@ -487,6 +489,12 @@ class MainActivity : AppCompatActivity() {
             override fun onStopTrackingTouch(seekBar: SeekBar?) {}
         })
 
+        updateHideControllerSwitch(ControllerConfigStore.hideFromRecording.value)
+        binding.switchHideControllerFromRecording.setOnCheckedChangeListener { _, isChecked ->
+            if (isUpdatingHideControllerSwitch) return@setOnCheckedChangeListener
+            ControllerConfigStore.setHideFromRecording(this, isChecked)
+        }
+
         updateUhidClickModeUi(ControllerConfigStore.uhidClickMode.value)
         binding.cardUhidClickDoubleTap.setOnClickListener {
             ControllerConfigStore.setUhidClickMode(this, UhidClickMode.DOUBLE_TAP)
@@ -770,6 +778,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         lifecycleScope.launch {
+            ControllerConfigStore.hideFromRecording.collect { enabled ->
+                updateHideControllerSwitch(enabled)
+            }
+        }
+
+        lifecycleScope.launch {
             ControllerConfigStore.uhidClickMode.collect { mode ->
                 updateUhidClickModeUi(mode)
             }
@@ -862,6 +876,12 @@ class MainActivity : AppCompatActivity() {
             R.string.controller_button_scale_value,
             ControllerConfigStore.MIN_BUTTON_SCALE_PERCENT + progress
         )
+    }
+
+    private fun updateHideControllerSwitch(enabled: Boolean) {
+        isUpdatingHideControllerSwitch = true
+        binding.switchHideControllerFromRecording.isChecked = enabled
+        isUpdatingHideControllerSwitch = false
     }
 
     private fun updateControllerUi() {

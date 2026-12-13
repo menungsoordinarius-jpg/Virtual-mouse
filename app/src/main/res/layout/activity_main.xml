@@ -1685,6 +1685,32 @@
                         android:minHeight="48dp"
                         android:tag="button_scale_seekbar" />
 
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="1dp"
+                        android:layout_marginStart="16dp"
+                        android:layout_marginTop="8dp"
+                        android:layout_marginBottom="4dp"
+                        android:background="?attr/oneUiDividerColor" />
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/switchHideControllerFromRecording"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="48dp"
+                        android:tag="hide_controller_from_recording_switch"
+                        android:text="@string/controller_hide_from_recording"
+                        android:textColor="?attr/oneUiTextPrimary"
+                        android:textSize="14sp" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:paddingBottom="6dp"
+                        android:text="@string/controller_hide_from_recording_helper"
+                        android:textColor="?attr/oneUiTextSecondary"
+                        android:textSize="12sp" />
+
                     <TextView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"

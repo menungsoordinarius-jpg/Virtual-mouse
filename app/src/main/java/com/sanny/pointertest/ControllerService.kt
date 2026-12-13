@@ -190,6 +190,12 @@ class ControllerService : Service() {
         }
 
         serviceScope.launch {
+            ControllerConfigStore.hideFromRecording.collect { enabled ->
+                overlayManager.onHideFromRecordingChanged(enabled)
+            }
+        }
+
+        serviceScope.launch {
             KeyboardAccessibilityService.isConnected.collect {
                 overlayManager.reattachOverlaysToFront()
             }

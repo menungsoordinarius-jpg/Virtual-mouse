@@ -168,6 +168,7 @@ object ControllerConfigStore {
     private const val KEY_SYSTEM_TOUCH_LOCK_FORWARD_KEYBOARD = "system_touch_lock_forward_keyboard"
     private const val KEY_SYSTEM_TOUCH_LOCK_FORWARD_EDGES = "system_touch_lock_forward_edges"
     private const val KEY_SYSTEM_TOUCH_LOCK_EDGE_WIDTH_DP = "system_touch_lock_edge_width_dp"
+    private const val KEY_HIDE_FROM_RECORDING = "hide_controller_from_recording"
 
     const val MIN_CAMERA_SENSITIVITY = 0.2f
     const val MAX_CAMERA_SENSITIVITY = 3.0f
@@ -214,6 +215,9 @@ object ControllerConfigStore {
 
     private val _systemTouchLockEdgeWidthDp = MutableStateFlow(DEFAULT_TOUCH_LOCK_EDGE_WIDTH_DP)
     val systemTouchLockEdgeWidthDp: StateFlow<Int> = _systemTouchLockEdgeWidthDp.asStateFlow()
+
+    private val _hideFromRecording = MutableStateFlow(true)
+    val hideFromRecording: StateFlow<Boolean> = _hideFromRecording.asStateFlow()
 
     @Volatile
     private var isInitialized = false
@@ -267,6 +271,7 @@ object ControllerConfigStore {
         _systemTouchLockForwardEdges.value = prefs.getBoolean(KEY_SYSTEM_TOUCH_LOCK_FORWARD_EDGES, true)
         val storedEdgeWidthDp = prefs.getInt(KEY_SYSTEM_TOUCH_LOCK_EDGE_WIDTH_DP, DEFAULT_TOUCH_LOCK_EDGE_WIDTH_DP)
         _systemTouchLockEdgeWidthDp.value = normalizeTouchLockEdgeWidthDp(storedEdgeWidthDp)
+        _hideFromRecording.value = prefs.getBoolean(KEY_HIDE_FROM_RECORDING, true)
 
         _buttons.value = loaded
         _joysticks.value = loadedJoysticks
@@ -346,6 +351,16 @@ object ControllerConfigStore {
         _systemTouchLockEdgeWidthDp.value = normalized
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().putInt(KEY_SYSTEM_TOUCH_LOCK_EDGE_WIDTH_DP, normalized).apply()
+    }
+
+    fun setHideFromRecording(context: Context, enabled: Boolean) {
+        val prev = _hideFromRecording.value
+        _hideFromRecording.value = enabled
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean(KEY_HIDE_FROM_RECORDING, enabled).apply()
+        if (prev != enabled) {
+            Logger.log("Controller", "Sembunyikan controller dari rekaman=${if (enabled) "ON" else "OFF"}")
+        }
     }
 
     private fun normalizeDoubleTapWaitMs(waitMs: Int): Int {

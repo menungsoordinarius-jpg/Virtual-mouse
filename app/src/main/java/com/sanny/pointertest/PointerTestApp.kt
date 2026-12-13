@@ -12,6 +12,7 @@ class PointerTestApp : Application() {
         PointerModeController.ensureLoaded(this)
         NormalModeSettings.ensureLoaded(this)
         AppMouseSettings.ensureLoaded(this)
+        ControllerConfigStore.ensureLoaded(this)
         GeneralAppSettings.ensureLoaded(this)
         GeneralAppSettings.applyTheme()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {

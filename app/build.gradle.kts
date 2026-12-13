@@ -12,8 +12,8 @@ android {
     applicationId = "com.sanny.pointertest"
     minSdk = 26
     targetSdk = 34
-    versionCode = 22
-    versionName = "2.12"
+    versionCode = 23
+    versionName = "2.13"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
