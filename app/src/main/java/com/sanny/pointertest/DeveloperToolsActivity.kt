@@ -116,6 +116,7 @@ class DeveloperToolsActivity : AppCompatActivity() {
         setupLogConsole()
         setupTestButtons()
         setupTouchGrabTestUi()
+        setupRecordHideTestUi()
         setupOverlayCallback()
     }
 
@@ -130,6 +131,7 @@ class DeveloperToolsActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         updateOverlayButtonText()
+        ScreenRecordHideTestManager.refreshEnvironmentInfo()
     }
 
     override fun onStop() {
@@ -554,6 +556,108 @@ class DeveloperToolsActivity : AppCompatActivity() {
                     appendLine("Sentuhan tembus ke UI saat dikunci: ${state.androidTouchesDuringLock}")
                     appendLine("Pesan error: ${state.errorMessage.ifBlank { "Tidak ada" }}")
                     append("Layar kembali normal: $screenNormalLabel")
+                }
+            }
+        }
+    }
+
+    private fun setupRecordHideTestUi() {
+        ScreenRecordHideTestManager.refreshEnvironmentInfo()
+
+        binding.btnShowRecordHideBox.setOnClickListener {
+            val shown = ScreenRecordHideTestManager.showTestBox(this)
+            if (!shown &&
+                !KeyboardAccessibilityService.isConnected.value &&
+                !OverlayManager.canDrawOverlays(this)
+            ) {
+                Toast.makeText(
+                    this,
+                    "Mohon berikan izin 'Tampil di atas aplikasi lain' atau aktifkan Aksesibilitas",
+                    Toast.LENGTH_LONG
+                ).show()
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:$packageName")
+                )
+                overlayPermissionLauncher.launch(intent)
+            }
+        }
+
+        binding.btnRecordHideMethodA.setOnClickListener {
+            ScreenRecordHideTestManager.applyFlagSecure(this)
+        }
+
+        binding.btnRecordHideMethodB.setOnClickListener {
+            ScreenRecordHideTestManager.applyAppProcessSkipScreenshot(this)
+        }
+
+        binding.btnRecordHideMethodC.setOnClickListener {
+            ScreenRecordHideTestManager.applyShizukuSkipScreenshot(this)
+        }
+
+        binding.btnRecordHideDisableAll.setOnClickListener {
+            ScreenRecordHideTestManager.disableAllMethods(this)
+        }
+
+        lifecycleScope.launch {
+            ScreenRecordHideTestManager.uiState.collect { state ->
+                renderRecordHideState(state)
+            }
+        }
+    }
+
+    private fun renderRecordHideState(state: ScreenRecordHideUiState) {
+        if (state.isBoxShowing) {
+            binding.tvRecordHideStatusBadge.text = getString(R.string.record_hide_status_shown)
+            binding.tvRecordHideStatusBadge.setBackgroundResource(R.drawable.bg_status_badge_green)
+            binding.tvRecordHideStatusBadge.setTextColor(
+                ContextCompat.getColor(this, R.color.oneui_chip_green_text)
+            )
+        } else {
+            binding.tvRecordHideStatusBadge.text = getString(R.string.record_hide_status_hidden)
+            binding.tvRecordHideStatusBadge.setBackgroundResource(R.drawable.bg_status_badge_warn)
+            binding.tvRecordHideStatusBadge.setTextColor(
+                ContextCompat.getColor(this, R.color.oneui_chip_warn_text)
+            )
+        }
+
+        binding.btnShowRecordHideBox.isEnabled = !state.isBusy
+        binding.btnRecordHideMethodA.isEnabled = !state.isBusy
+        binding.btnRecordHideMethodB.isEnabled = !state.isBusy
+        binding.btnRecordHideMethodC.isEnabled = !state.isBusy
+        binding.btnRecordHideDisableAll.isEnabled = !state.isBusy
+
+        fun formatMethodLine(label: String, res: HideMethodResult): String {
+            return when (res.status) {
+                HideMethodStatus.UNTESTED -> "$label: Belum diuji"
+                HideMethodStatus.ACTIVE -> "$label: BERHASIL — ${res.message}"
+                HideMethodStatus.DISABLED -> "$label: DIMATIKAN — ${res.message}"
+                HideMethodStatus.ERROR -> "$label: ERROR — ${res.errorDetail.ifBlank { res.message }}"
+            }
+        }
+
+        val errorMethods = listOfNotNull(
+            if (state.methodA.status == HideMethodStatus.ERROR) "a. FLAG_SECURE: ${state.methodA.errorDetail}" else null,
+            if (state.methodB.status == HideMethodStatus.ERROR) "b. App setSkipScreenshot: ${state.methodB.errorDetail}" else null,
+            if (state.methodC.status == HideMethodStatus.ERROR) "c. Shizuku setSkipScreenshot: ${state.methodC.errorDetail}" else null
+        )
+
+        binding.tvRecordHideResult.text = buildString {
+            appendLine("Versi Android: ${state.androidVersionLabel}")
+            appendLine("Merek / Perangkat: ${state.brandDeviceLabel}")
+            appendLine("Kotak uji: ${if (state.isBoxShowing) "Tampil (200x200 dp)" else "Belum tampil"} | Jendela: ${state.windowTypeLabel}")
+            appendLine("Status terakhir: ${state.lastActionSummary}")
+            appendLine("---")
+            appendLine(formatMethodLine("a. FLAG_SECURE", state.methodA))
+            appendLine(formatMethodLine("b. App setSkipScreenshot", state.methodB))
+            appendLine(formatMethodLine("c. Shizuku setSkipScreenshot", state.methodC))
+            appendLine("---")
+            if (errorMethods.isEmpty()) {
+                append("Ringkasan error: Tidak ada metode yang menghasilkan error.")
+            } else {
+                appendLine("Metode yang menghasilkan error:")
+                errorMethods.forEachIndexed { idx, line ->
+                    if (idx == errorMethods.lastIndex) append("• $line") else appendLine("• $line")
                 }
             }
         }

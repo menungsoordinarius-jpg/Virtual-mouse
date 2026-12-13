@@ -2,7 +2,9 @@ package com.sanny.pointertest
 
 import android.content.Context
 import android.os.Build
+import android.os.Bundle
 import android.os.IBinder
+import android.os.Parcelable
 import android.os.Process
 import android.os.SystemClock
 import android.system.ErrnoException
@@ -10,6 +12,7 @@ import android.system.Os
 import android.system.OsConstants
 import android.system.StructPollfd
 import androidx.annotation.Keep
+import java.lang.reflect.InvocationTargetException
 import org.json.JSONArray
 import org.json.JSONObject
 import org.lsposed.hiddenapibypass.HiddenApiBypass
@@ -1926,5 +1929,130 @@ class ControllerUhidUserService : IControllerUhidService.Stub {
         }
         flush()
         return list
+    }
+
+    override fun setSurfaceControlSkipScreenshot(payload: Bundle?, skip: Boolean): String {
+        val uid = Process.myUid()
+        val pid = Process.myPid()
+        val res = JSONObject().apply {
+            put("uid", uid)
+            put("pid", pid)
+            put("skip", skip)
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            try {
+                HiddenApiBypass.addHiddenApiExemptions("")
+            } catch (_: Throwable) {
+            }
+        }
+
+        if (payload == null) {
+            res.put("success", false)
+            res.put("error", "IllegalArgumentException: Bundle payload dari aplikasi bernilai null.")
+            return res.toString()
+        }
+
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            res.put("success", false)
+            res.put(
+                "error",
+                "UnsupportedOperationException: SurfaceControl Parcelable membutuhkan Android 10 (API 29+), perangkat saat ini API ${Build.VERSION.SDK_INT}."
+            )
+            return res.toString()
+        }
+
+        var receivedSc: Any? = null
+        var tx: Any? = null
+        try {
+            val scClass = Class.forName("android.view.SurfaceControl")
+            payload.classLoader = scClass.classLoader
+            @Suppress("DEPRECATION", "UNCHECKED_CAST")
+            receivedSc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                payload.getParcelable("surfaceControl", scClass as Class<Parcelable>)
+            } else {
+                payload.getParcelable("surfaceControl")
+            }
+
+            if (receivedSc == null) {
+                res.put("success", false)
+                res.put("error", "NullPointerException: SurfaceControl null setelah diterima lewat Binder di proses Shizuku.")
+                return res.toString()
+            }
+
+            val isValid = try {
+                scClass.getMethod("isValid").invoke(receivedSc) as? Boolean
+            } catch (_: Throwable) {
+                null
+            }
+            if (isValid == false) {
+                res.put("success", false)
+                res.put("error", "IllegalStateException: SurfaceControl di UserService tidak valid (isValid() == false).")
+                return res.toString()
+            }
+
+            val txClass = Class.forName("android.view.SurfaceControl\$Transaction")
+            tx = txClass.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
+
+            val setSkipMethod = try {
+                txClass.getDeclaredMethod("setSkipScreenshot", scClass, Boolean::class.javaPrimitiveType).apply {
+                    isAccessible = true
+                }
+            } catch (_: Throwable) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    HiddenApiBypass.getDeclaredMethods(txClass)
+                        .filterIsInstance<Method>()
+                        .firstOrNull { m ->
+                            m.name == "setSkipScreenshot" && m.parameterTypes.size == 2
+                        }
+                        ?.apply { isAccessible = true }
+                } else {
+                    null
+                }
+            }
+
+            if (setSkipMethod == null) {
+                res.put("success", false)
+                res.put(
+                    "error",
+                    "NoSuchMethodException: SurfaceControl.Transaction.setSkipScreenshot(SurfaceControl, boolean) tidak ditemukan di proses UserService (API ${Build.VERSION.SDK_INT})."
+                )
+                return res.toString()
+            }
+
+            setSkipMethod.invoke(tx, receivedSc, skip)
+            txClass.getMethod("apply").invoke(tx)
+
+            res.put("success", true)
+            res.put(
+                "detail",
+                "SurfaceControl.Transaction.setSkipScreenshot(sc, $skip).apply() berhasil di proses Shizuku (uid=$uid, pid=$pid, isValid=${isValid ?: "?"})."
+            )
+            return res.toString()
+        } catch (t: Throwable) {
+            var root: Throwable = t
+            while (root is InvocationTargetException && root.targetException != null) {
+                root = root.targetException
+            }
+            val causeSuffix = root.cause?.let { c ->
+                " | cause=${c.javaClass.name}: ${c.message ?: "-"}"
+            } ?: ""
+            res.put("success", false)
+            res.put("error", "${root.javaClass.name}: ${root.message ?: "(tanpa pesan)"}$causeSuffix")
+            return res.toString()
+        } finally {
+            if (tx != null) {
+                try {
+                    tx.javaClass.getMethod("close").invoke(tx)
+                } catch (_: Throwable) {
+                }
+            }
+            if (receivedSc != null) {
+                try {
+                    receivedSc.javaClass.getMethod("release").invoke(receivedSc)
+                } catch (_: Throwable) {
+                }
+            }
+        }
     }
 }

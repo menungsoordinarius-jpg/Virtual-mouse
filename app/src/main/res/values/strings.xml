@@ -166,6 +166,19 @@
     <string name="touch_grab_status_failed">Gagal</string>
     <string name="touch_grab_status_cancelled">Dilepas Lebih Awal</string>
 
+    <string name="section_record_hide_test">Tes \"Sembunyikan dari rekaman\"</string>
+    <string name="record_hide_helper">Menampilkan kotak uji 200x200 dp berwarna terang memakai jenis jendela overlay yang sama dengan tombol controller, lalu menguji 3 metode penyembunyian dari rekaman layar.</string>
+    <string name="record_hide_btn_show_box">Tampilkan kotak uji</string>
+    <string name="record_hide_btn_method_a">a. FLAG_SECURE pada window</string>
+    <string name="record_hide_btn_method_b">b. setSkipScreenshot (Proses Aplikasi)</string>
+    <string name="record_hide_btn_method_c">c. setSkipScreenshot (UserService Shizuku)</string>
+    <string name="record_hide_btn_disable_all">Matikan semua metode</string>
+    <string name="record_hide_status_hidden">Kotak Mati</string>
+    <string name="record_hide_status_shown">Kotak Tampil</string>
+    <string name="record_hide_overlay_title">KOTAK UJI REKAM</string>
+    <string name="record_hide_overlay_drag_hint">Geser kotak untuk pindah</string>
+    <string name="record_hide_overlay_close">Tutup</string>
+
     <string name="section_log_console">Log Aktivitas &amp; Respon Shizuku</string>
     <string name="action_copy_log">Salin Log</string>
     <string name="action_clear_log">Hapus</string>

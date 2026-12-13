@@ -1,5 +1,6 @@
 package com.sanny.pointertest;
 
+import android.os.Bundle;
 import com.sanny.pointertest.ITouchGrabEventCallback;
 
 interface IControllerUhidService {
@@ -20,4 +21,5 @@ interface IControllerUhidService {
     void sendSystemTouchLockHeartbeat() = 14;
     void stopSystemTouchLock(String reason) = 15;
     int[] getSystemTouchLockAbsRange() = 16;
+    String setSurfaceControlSkipScreenshot(in Bundle payload, boolean skip) = 17;
 }

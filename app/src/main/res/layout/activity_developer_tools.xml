@@ -301,6 +301,130 @@
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 
+            <!-- Label Kelompok: Tes Sembunyikan dari Rekaman -->
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp"
+                android:paddingBottom="6dp"
+                android:text="@string/section_record_hide_test"
+                android:textColor="?attr/oneUiTextSecondary"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <!-- Kartu Tes Sembunyikan dari Rekaman -->
+            <com.google.android.material.card.MaterialCardView
+                style="@style/Widget.PointerTest.OneUiCard"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="12dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:padding="16dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginBottom="10dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="8dp"
+                            android:layout_weight="1"
+                            android:text="@string/record_hide_helper"
+                            android:textColor="?attr/oneUiTextSecondary"
+                            android:textSize="12sp" />
+
+                        <TextView
+                            android:id="@+id/tvRecordHideStatusBadge"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:background="@drawable/bg_status_badge_warn"
+                            android:paddingStart="10dp"
+                            android:paddingTop="4dp"
+                            android:paddingEnd="10dp"
+                            android:paddingBottom="4dp"
+                            android:tag="record_hide_status_badge"
+                            android:text="@string/record_hide_status_hidden"
+                            android:textColor="@color/oneui_chip_warn_text"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <Button
+                        android:id="@+id/btnShowRecordHideBox"
+                        style="@style/Widget.PointerTest.PillButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginBottom="8dp"
+                        android:minHeight="48dp"
+                        android:tag="show_record_hide_box_button"
+                        android:text="@string/record_hide_btn_show_box" />
+
+                    <Button
+                        android:id="@+id/btnRecordHideMethodA"
+                        style="@style/Widget.PointerTest.SecondaryActionButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginBottom="6dp"
+                        android:minHeight="48dp"
+                        android:tag="record_hide_method_a_button"
+                        android:text="@string/record_hide_btn_method_a" />
+
+                    <Button
+                        android:id="@+id/btnRecordHideMethodB"
+                        style="@style/Widget.PointerTest.SecondaryActionButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginBottom="6dp"
+                        android:minHeight="48dp"
+                        android:tag="record_hide_method_b_button"
+                        android:text="@string/record_hide_btn_method_b" />
+
+                    <Button
+                        android:id="@+id/btnRecordHideMethodC"
+                        style="@style/Widget.PointerTest.SecondaryActionButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginBottom="8dp"
+                        android:minHeight="48dp"
+                        android:tag="record_hide_method_c_button"
+                        android:text="@string/record_hide_btn_method_c" />
+
+                    <Button
+                        android:id="@+id/btnRecordHideDisableAll"
+                        style="@style/Widget.PointerTest.SecondaryActionButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginBottom="10dp"
+                        android:minHeight="48dp"
+                        android:tag="record_hide_disable_all_button"
+                        android:text="@string/record_hide_btn_disable_all"
+                        android:textColor="?attr/oneUiDangerColor" />
+
+                    <TextView
+                        android:id="@+id/tvRecordHideResult"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:background="@drawable/bg_console"
+                        android:fontFamily="monospace"
+                        android:lineSpacingExtra="3dp"
+                        android:padding="12dp"
+                        android:tag="record_hide_result_text"
+                        android:textColor="?attr/oneUiConsoleTextColor"
+                        android:textIsSelectable="true"
+                        android:textSize="11sp"
+                        tools:text="Android: 14 | Merek: samsung" />
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+
             <!-- Label Kelompok: Tombol Tes Event -->
             <TextView
                 android:layout_width="wrap_content"
