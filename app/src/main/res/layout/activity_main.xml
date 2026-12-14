@@ -1706,15 +1706,119 @@
                     <TextView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:paddingBottom="6dp"
+                        android:paddingBottom="10dp"
                         android:text="@string/controller_hide_from_recording_helper"
                         android:textColor="?attr/oneUiTextSecondary"
                         android:textSize="12sp" />
 
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="1dp"
+                        android:layout_marginStart="16dp"
+                        android:layout_marginTop="4dp"
+                        android:layout_marginBottom="4dp"
+                        android:background="?attr/oneUiDividerColor" />
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/switchShowFloatingEditButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="48dp"
+                        android:tag="show_floating_edit_button_switch"
+                        android:text="@string/controller_show_floating_edit"
+                        android:textColor="?attr/oneUiTextPrimary"
+                        android:textSize="14sp" />
+
                     <TextView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
+                        android:paddingBottom="8dp"
+                        android:text="@string/controller_show_floating_edit_helper"
+                        android:textColor="?attr/oneUiTextSecondary"
+                        android:textSize="12sp" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:baselineAligned="false"
+                        android:orientation="horizontal"
+                        android:paddingBottom="10dp">
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="8dp"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginBottom="4dp"
+                                android:text="@string/controller_floating_edit_size_dp"
+                                android:textColor="?attr/oneUiTextSecondary"
+                                android:textSize="12sp" />
+
+                            <EditText
+                                android:id="@+id/etEditButtonSizeDp"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:background="@drawable/bg_console"
+                                android:imeOptions="actionDone"
+                                android:importantForAutofill="no"
+                                android:inputType="number"
+                                android:maxLength="3"
+                                android:minHeight="48dp"
+                                android:paddingStart="12dp"
+                                android:paddingTop="10dp"
+                                android:paddingEnd="12dp"
+                                android:paddingBottom="10dp"
+                                android:singleLine="true"
+                                android:tag="edit_button_size_dp_input"
+                                android:textColor="?attr/oneUiTextPrimary"
+                                android:textSize="14sp" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="8dp"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginBottom="4dp"
+                                android:text="@string/controller_floating_edit_alpha_percent"
+                                android:textColor="?attr/oneUiTextSecondary"
+                                android:textSize="12sp" />
+
+                            <EditText
+                                android:id="@+id/etEditButtonAlphaPercent"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:background="@drawable/bg_console"
+                                android:imeOptions="actionDone"
+                                android:importantForAutofill="no"
+                                android:inputType="number"
+                                android:maxLength="3"
+                                android:minHeight="48dp"
+                                android:paddingStart="12dp"
+                                android:paddingTop="10dp"
+                                android:paddingEnd="12dp"
+                                android:paddingBottom="10dp"
+                                android:singleLine="true"
+                                android:tag="edit_button_alpha_percent_input"
+                                android:textColor="?attr/oneUiTextPrimary"
+                                android:textSize="14sp" />
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
                         android:text="@string/controller_helper"
                         android:textColor="?attr/oneUiTextSecondary"
                         android:textSize="12sp" />

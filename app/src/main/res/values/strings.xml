@@ -97,8 +97,14 @@
     <string name="controller_double_tap_wait_value">%d ms</string>
     <string name="controller_click_mode_helper">Ketuk 2x: ketuk = klik kiri, ketuk dua kali = klik kanan. Instan: ketuk 1 jari = klik kiri langsung, ketuk 2 jari = klik kanan.</string>
     <string name="controller_hide_from_recording">Sembunyikan controller dari rekaman layar</string>
-    <string name="controller_hide_from_recording_helper">Menyembunyikan tombol, joystick, area joystick mengambang, bilah mode edit, dan popup pengaturan dari rekaman layar (tanpa menyembunyikan kursor sistem).</string>
+    <string name="controller_hide_from_recording_helper">Menyembunyikan tombol, joystick, area joystick mengambang, tombol Edit melayang, bilah mode edit, dan popup pengaturan dari rekaman layar (tanpa menyembunyikan kursor sistem).</string>
     <string name="controller_hide_recording_failed_warning">Gagal menyembunyikan controller dari rekaman layar (proses aplikasi dan Shizuku gagal).</string>
+    <string name="controller_floating_edit_label">Edit</string>
+    <string name="controller_floating_edit_cd">Tombol Edit controller melayang</string>
+    <string name="controller_show_floating_edit">Tampilkan tombol Edit melayang</string>
+    <string name="controller_show_floating_edit_helper">Tombol pensil kecil yang selalu tampil saat Controller ON. Tahan lalu geser untuk memindah posisi, atau ketuk untuk masuk mode Edit di tempat.</string>
+    <string name="controller_floating_edit_size_dp">Ukuran tombol Edit (dp, 28–140)</string>
+    <string name="controller_floating_edit_alpha_percent">Transparansi (%, 15–100)</string>
     <string name="controller_helper">Atur tombol melayang, joystick WASD, dan skala tombol controller. Keyboard UHID dan tombol/joystick hanya aktif saat Controller ON; mouse virtual UHID tetap berjalan otomatis di mode Mouse Sistem.</string>
 
     <string name="section_general_settings">Pengaturan Umum</string>

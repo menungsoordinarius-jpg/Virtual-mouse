@@ -196,6 +196,24 @@ class ControllerService : Service() {
         }
 
         serviceScope.launch {
+            ControllerConfigStore.editButtonVisible.collect {
+                overlayManager.onEditButtonConfigChanged()
+            }
+        }
+
+        serviceScope.launch {
+            ControllerConfigStore.editButtonSizeDp.collect {
+                overlayManager.onEditButtonConfigChanged()
+            }
+        }
+
+        serviceScope.launch {
+            ControllerConfigStore.editButtonAlphaPercent.collect {
+                overlayManager.onEditButtonConfigChanged()
+            }
+        }
+
+        serviceScope.launch {
             KeyboardAccessibilityService.isConnected.collect {
                 overlayManager.reattachOverlaysToFront()
             }
@@ -265,6 +283,7 @@ class ControllerService : Service() {
 
     private fun handleTurnOff() {
         overlayManager.resetAllJoysticksVisuals()
+        dispatcher.setEditModeSuspended(false)
         dispatcher.deactivateController()
         ControllerStateController.setEditMode(false)
         ControllerStateController.setControllerOn(false)

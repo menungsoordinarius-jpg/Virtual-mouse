@@ -154,6 +154,15 @@ sealed class RawControllerTarget {
         val config: ControllerJoystickConfig,
         val view: ControllerJoystickView
     ) : RawControllerTarget()
+
+    class EditButtonTarget(
+        override val id: String,
+        override val left: Int,
+        override val top: Int,
+        override val right: Int,
+        override val bottom: Int,
+        val view: ControllerEditButtonView
+    ) : RawControllerTarget()
 }
 
 object ControllerConfigStore {
@@ -169,6 +178,13 @@ object ControllerConfigStore {
     private const val KEY_SYSTEM_TOUCH_LOCK_FORWARD_EDGES = "system_touch_lock_forward_edges"
     private const val KEY_SYSTEM_TOUCH_LOCK_EDGE_WIDTH_DP = "system_touch_lock_edge_width_dp"
     private const val KEY_HIDE_FROM_RECORDING = "hide_controller_from_recording"
+    private const val KEY_EDIT_BUTTON_VISIBLE = "floating_edit_button_visible"
+    private const val KEY_EDIT_BUTTON_SIZE_DP = "floating_edit_button_size_dp"
+    private const val KEY_EDIT_BUTTON_ALPHA_PERCENT = "floating_edit_button_alpha_percent"
+    private const val KEY_EDIT_BUTTON_X_RATIO = "floating_edit_button_x_ratio"
+    private const val KEY_EDIT_BUTTON_Y_RATIO = "floating_edit_button_y_ratio"
+
+    const val EDIT_BUTTON_TARGET_ID = "__controller_floating_edit_button__"
 
     const val MIN_CAMERA_SENSITIVITY = 0.2f
     const val MAX_CAMERA_SENSITIVITY = 3.0f
@@ -185,6 +201,17 @@ object ControllerConfigStore {
     const val MIN_TOUCH_LOCK_EDGE_WIDTH_DP = 16
     const val MAX_TOUCH_LOCK_EDGE_WIDTH_DP = 80
     const val DEFAULT_TOUCH_LOCK_EDGE_WIDTH_DP = 32
+
+    const val MIN_EDIT_BUTTON_SIZE_DP = 28
+    const val MAX_EDIT_BUTTON_SIZE_DP = 140
+    const val DEFAULT_EDIT_BUTTON_SIZE_DP = 44
+
+    const val MIN_EDIT_BUTTON_ALPHA_PERCENT = 15
+    const val MAX_EDIT_BUTTON_ALPHA_PERCENT = 100
+    const val DEFAULT_EDIT_BUTTON_ALPHA_PERCENT = 85
+
+    const val DEFAULT_EDIT_BUTTON_X_RATIO = 0.5f
+    const val DEFAULT_EDIT_BUTTON_Y_RATIO = 0.06f
 
     private val _buttons = MutableStateFlow<List<ControllerButtonConfig>>(emptyList())
     val buttons: StateFlow<List<ControllerButtonConfig>> = _buttons.asStateFlow()
@@ -218,6 +245,21 @@ object ControllerConfigStore {
 
     private val _hideFromRecording = MutableStateFlow(true)
     val hideFromRecording: StateFlow<Boolean> = _hideFromRecording.asStateFlow()
+
+    private val _editButtonVisible = MutableStateFlow(true)
+    val editButtonVisible: StateFlow<Boolean> = _editButtonVisible.asStateFlow()
+
+    private val _editButtonSizeDp = MutableStateFlow(DEFAULT_EDIT_BUTTON_SIZE_DP)
+    val editButtonSizeDp: StateFlow<Int> = _editButtonSizeDp.asStateFlow()
+
+    private val _editButtonAlphaPercent = MutableStateFlow(DEFAULT_EDIT_BUTTON_ALPHA_PERCENT)
+    val editButtonAlphaPercent: StateFlow<Int> = _editButtonAlphaPercent.asStateFlow()
+
+    private val _editButtonXRatio = MutableStateFlow(DEFAULT_EDIT_BUTTON_X_RATIO)
+    val editButtonXRatio: StateFlow<Float> = _editButtonXRatio.asStateFlow()
+
+    private val _editButtonYRatio = MutableStateFlow(DEFAULT_EDIT_BUTTON_Y_RATIO)
+    val editButtonYRatio: StateFlow<Float> = _editButtonYRatio.asStateFlow()
 
     @Volatile
     private var isInitialized = false
@@ -272,6 +314,17 @@ object ControllerConfigStore {
         val storedEdgeWidthDp = prefs.getInt(KEY_SYSTEM_TOUCH_LOCK_EDGE_WIDTH_DP, DEFAULT_TOUCH_LOCK_EDGE_WIDTH_DP)
         _systemTouchLockEdgeWidthDp.value = normalizeTouchLockEdgeWidthDp(storedEdgeWidthDp)
         _hideFromRecording.value = prefs.getBoolean(KEY_HIDE_FROM_RECORDING, true)
+        _editButtonVisible.value = prefs.getBoolean(KEY_EDIT_BUTTON_VISIBLE, true)
+        _editButtonSizeDp.value = normalizeEditButtonSizeDp(
+            prefs.getInt(KEY_EDIT_BUTTON_SIZE_DP, DEFAULT_EDIT_BUTTON_SIZE_DP)
+        )
+        _editButtonAlphaPercent.value = normalizeEditButtonAlphaPercent(
+            prefs.getInt(KEY_EDIT_BUTTON_ALPHA_PERCENT, DEFAULT_EDIT_BUTTON_ALPHA_PERCENT)
+        )
+        val storedEditX = prefs.getFloat(KEY_EDIT_BUTTON_X_RATIO, DEFAULT_EDIT_BUTTON_X_RATIO)
+        val storedEditY = prefs.getFloat(KEY_EDIT_BUTTON_Y_RATIO, DEFAULT_EDIT_BUTTON_Y_RATIO)
+        _editButtonXRatio.value = if (storedEditX.isFinite()) storedEditX.coerceIn(0f, 1f) else DEFAULT_EDIT_BUTTON_X_RATIO
+        _editButtonYRatio.value = if (storedEditY.isFinite()) storedEditY.coerceIn(0f, 1f) else DEFAULT_EDIT_BUTTON_Y_RATIO
 
         _buttons.value = loaded
         _joysticks.value = loadedJoysticks
@@ -363,6 +416,42 @@ object ControllerConfigStore {
         }
     }
 
+    fun setEditButtonVisible(context: Context, visible: Boolean) {
+        val prev = _editButtonVisible.value
+        _editButtonVisible.value = visible
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean(KEY_EDIT_BUTTON_VISIBLE, visible).apply()
+        if (prev != visible) {
+            Logger.log("Controller", "Tombol Edit melayang=${if (visible) "ON" else "OFF"}")
+        }
+    }
+
+    fun setEditButtonSizeDp(context: Context, sizeDp: Int) {
+        val normalized = normalizeEditButtonSizeDp(sizeDp)
+        _editButtonSizeDp.value = normalized
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putInt(KEY_EDIT_BUTTON_SIZE_DP, normalized).apply()
+    }
+
+    fun setEditButtonAlphaPercent(context: Context, alphaPercent: Int) {
+        val normalized = normalizeEditButtonAlphaPercent(alphaPercent)
+        _editButtonAlphaPercent.value = normalized
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putInt(KEY_EDIT_BUTTON_ALPHA_PERCENT, normalized).apply()
+    }
+
+    fun moveEditButton(context: Context, xRatio: Float, yRatio: Float) {
+        val cx = if (xRatio.isFinite()) xRatio.coerceIn(0f, 1f) else DEFAULT_EDIT_BUTTON_X_RATIO
+        val cy = if (yRatio.isFinite()) yRatio.coerceIn(0f, 1f) else DEFAULT_EDIT_BUTTON_Y_RATIO
+        _editButtonXRatio.value = cx
+        _editButtonYRatio.value = cy
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit()
+            .putFloat(KEY_EDIT_BUTTON_X_RATIO, cx)
+            .putFloat(KEY_EDIT_BUTTON_Y_RATIO, cy)
+            .apply()
+    }
+
     private fun normalizeDoubleTapWaitMs(waitMs: Int): Int {
         return waitMs.coerceIn(MIN_UHID_DOUBLE_TAP_WAIT_MS, MAX_UHID_DOUBLE_TAP_WAIT_MS)
     }
@@ -373,6 +462,14 @@ object ControllerConfigStore {
 
     private fun normalizeTouchLockEdgeWidthDp(widthDp: Int): Int {
         return widthDp.coerceIn(MIN_TOUCH_LOCK_EDGE_WIDTH_DP, MAX_TOUCH_LOCK_EDGE_WIDTH_DP)
+    }
+
+    private fun normalizeEditButtonSizeDp(sizeDp: Int): Int {
+        return sizeDp.coerceIn(MIN_EDIT_BUTTON_SIZE_DP, MAX_EDIT_BUTTON_SIZE_DP)
+    }
+
+    private fun normalizeEditButtonAlphaPercent(alphaPercent: Int): Int {
+        return alphaPercent.coerceIn(MIN_EDIT_BUTTON_ALPHA_PERCENT, MAX_EDIT_BUTTON_ALPHA_PERCENT)
     }
 
     private fun normalizeSensitivity(value: Float): Float {

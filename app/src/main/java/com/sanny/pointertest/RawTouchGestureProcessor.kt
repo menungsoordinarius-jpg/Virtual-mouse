@@ -71,6 +71,7 @@ class RawTouchGestureProcessor(
         IGNORED,
         BUTTON,
         JOYSTICK,
+        EDIT_BUTTON,
         FORWARDED
     }
 
@@ -92,6 +93,7 @@ class RawTouchGestureProcessor(
         var ownerType: SlotOwnerType = SlotOwnerType.NONE
         var ownerButtonTarget: RawControllerTarget.ButtonTarget? = null
         var ownerJoystickTarget: RawControllerTarget.JoystickTarget? = null
+        var ownerEditButtonTarget: RawControllerTarget.EditButtonTarget? = null
 
         fun reset() {
             isActive = false
@@ -110,6 +112,7 @@ class RawTouchGestureProcessor(
             ownerType = SlotOwnerType.NONE
             ownerButtonTarget = null
             ownerJoystickTarget = null
+            ownerEditButtonTarget = null
         }
     }
 
@@ -130,6 +133,23 @@ class RawTouchGestureProcessor(
 
         data class JoyUp(
             val target: RawControllerTarget.JoystickTarget,
+            val isCancel: Boolean
+        ) : ControllerDispatchAction()
+
+        data class EditButtonDown(
+            val target: RawControllerTarget.EditButtonTarget,
+            val sx: Float,
+            val sy: Float
+        ) : ControllerDispatchAction()
+
+        data class EditButtonMove(
+            val target: RawControllerTarget.EditButtonTarget,
+            val sx: Float,
+            val sy: Float
+        ) : ControllerDispatchAction()
+
+        data class EditButtonUp(
+            val target: RawControllerTarget.EditButtonTarget,
             val isCancel: Boolean
         ) : ControllerDispatchAction()
     }
@@ -169,6 +189,8 @@ class RawTouchGestureProcessor(
     private val pressedButtonTargets = HashMap<String, RawControllerTarget.ButtonTarget>()
     private val activeJoystickSlots = HashMap<String, Int>()
     private val activeJoystickTargets = HashMap<String, RawControllerTarget.JoystickTarget>()
+    private var activeEditButtonSlot = -1
+    private var activeEditButtonTarget: RawControllerTarget.EditButtonTarget? = null
     private val pendingControllerActions = ArrayList<ControllerDispatchAction>(8)
     private val pendingForwardedActions = ArrayList<ForwardedTouchOp>(8)
 
@@ -364,6 +386,7 @@ class RawTouchGestureProcessor(
                     slot.ownerType = SlotOwnerType.NONE
                     slot.ownerButtonTarget = null
                     slot.ownerJoystickTarget = null
+                    slot.ownerEditButtonTarget = null
                     slot.currScreenX = Float.NaN
                     slot.currScreenY = Float.NaN
                     slot.prevScreenX = Float.NaN
@@ -490,6 +513,7 @@ class RawTouchGestureProcessor(
                         slot.ownerType = SlotOwnerType.NONE
                         slot.ownerButtonTarget = null
                         slot.ownerJoystickTarget = null
+                        slot.ownerEditButtonTarget = null
                         slot.currScreenX = Float.NaN
                         slot.currScreenY = Float.NaN
                         slot.prevScreenX = Float.NaN
@@ -646,7 +670,29 @@ class RawTouchGestureProcessor(
                                 val fy = sy.coerceIn(0f, maxScreenY)
                                 pendingForwardedActions.add(ForwardedTouchOp.Down(s, fx, fy, "keyboard"))
                             }
-                            // 2) Tombol Controller
+                            // 2) Tombol Edit melayang Controller (prioritas sebelum tombol game agar selalu bisa disentuh)
+                            if (!claimed) {
+                                for (i in 0 until rawTargets.size) {
+                                    val target = rawTargets[i]
+                                    if (target is RawControllerTarget.EditButtonTarget && target.contains(ix, iy)) {
+                                        claimed = true
+                                        slot.ignoredAsButton = true
+                                        if (activeEditButtonSlot == -1) {
+                                            slot.ownerType = SlotOwnerType.EDIT_BUTTON
+                                            slot.ownerEditButtonTarget = target
+                                            activeEditButtonSlot = s
+                                            activeEditButtonTarget = target
+                                            pendingControllerActions.add(
+                                                ControllerDispatchAction.EditButtonDown(target, sx, sy)
+                                            )
+                                        } else {
+                                            slot.ownerType = SlotOwnerType.IGNORED
+                                        }
+                                        break
+                                    }
+                                }
+                            }
+                            // 3) Tombol Controller
                             if (!claimed) {
                                 for (i in 0 until rawTargets.size) {
                                     val target = rawTargets[i]
@@ -665,7 +711,7 @@ class RawTouchGestureProcessor(
                                     }
                                 }
                             }
-                            // 3) Joystick WASD Controller
+                            // 4) Joystick WASD Controller
                             if (!claimed) {
                                 for (i in 0 until rawTargets.size) {
                                     val target = rawTargets[i]
@@ -686,7 +732,7 @@ class RawTouchGestureProcessor(
                                     }
                                 }
                             }
-                            // 4) Zona tepi layar (atas, bawah, kiri, kanan) untuk panel notifikasi / home / back
+                            // 5) Zona tepi layar (atas, bawah, kiri, kanan) untuk panel notifikasi / home / back
                             if (!claimed && forwardEdges && edgeWidthPx > 0) {
                                 val edgeZone = when {
                                     iy < edgeWidthPx -> "tepi-atas"
@@ -708,6 +754,13 @@ class RawTouchGestureProcessor(
                                 slot.ignoredAsButton = false
                                 slot.ownerType = SlotOwnerType.GESTURE
                             }
+                        }
+                    } else if (slot.dirtyInFrame && slot.ownerType == SlotOwnerType.EDIT_BUTTON) {
+                        val editTarget = slot.ownerEditButtonTarget
+                        if (editTarget != null && activeEditButtonSlot == s) {
+                            pendingControllerActions.add(
+                                ControllerDispatchAction.EditButtonMove(editTarget, sx, sy)
+                            )
                         }
                     } else if (slot.dirtyInFrame && slot.ownerType == SlotOwnerType.JOYSTICK) {
                         val joyTarget = slot.ownerJoystickTarget
@@ -1203,6 +1256,14 @@ class RawTouchGestureProcessor(
                     pendingControllerActions.add(ControllerDispatchAction.JoyUp(target, isCancel))
                 }
             }
+            SlotOwnerType.EDIT_BUTTON -> {
+                val target = slot.ownerEditButtonTarget
+                if (target != null && activeEditButtonSlot == slotIndex) {
+                    activeEditButtonSlot = -1
+                    activeEditButtonTarget = null
+                    pendingControllerActions.add(ControllerDispatchAction.EditButtonUp(target, isCancel))
+                }
+            }
             SlotOwnerType.FORWARDED -> {
                 val maxScreenX = (screenWidthPx - 1).coerceAtLeast(1).toFloat()
                 val maxScreenY = (screenHeightPx - 1).coerceAtLeast(1).toFloat()
@@ -1224,6 +1285,7 @@ class RawTouchGestureProcessor(
         slot.ownerType = SlotOwnerType.NONE
         slot.ownerButtonTarget = null
         slot.ownerJoystickTarget = null
+        slot.ownerEditButtonTarget = null
     }
 
     private fun collectAllControllerReleasesLocked() {
@@ -1240,6 +1302,12 @@ class RawTouchGestureProcessor(
             }
             activeJoystickTargets.clear()
             activeJoystickSlots.clear()
+        }
+        val editTarget = activeEditButtonTarget
+        if (editTarget != null) {
+            pendingControllerActions.add(ControllerDispatchAction.EditButtonUp(editTarget, true))
+            activeEditButtonTarget = null
+            activeEditButtonSlot = -1
         }
     }
 
@@ -1298,6 +1366,15 @@ class RawTouchGestureProcessor(
                         winW = (t.right - t.left).coerceAtLeast(1),
                         winH = (t.bottom - t.top).coerceAtLeast(1)
                     )
+                }
+                is ControllerDispatchAction.EditButtonDown -> {
+                    act.target.view.onExternalTouchDown(act.sx, act.sy)
+                }
+                is ControllerDispatchAction.EditButtonMove -> {
+                    act.target.view.onExternalTouchMove(act.sx, act.sy)
+                }
+                is ControllerDispatchAction.EditButtonUp -> {
+                    act.target.view.onExternalTouchUp(act.isCancel)
                 }
             }
         }
