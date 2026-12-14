@@ -8,7 +8,9 @@ import java.util.UUID
 enum class ControllerActionType {
     KEYBOARD,
     MOUSE_LEFT,
-    MOUSE_RIGHT;
+    MOUSE_RIGHT,
+    EDIT,
+    HIDE;
 
     companion object {
         fun fromName(raw: String?): ControllerActionType {
@@ -259,6 +261,8 @@ object ControllerKeyCatalog {
         return when (actionType) {
             ControllerActionType.MOUSE_LEFT -> "LMB"
             ControllerActionType.MOUSE_RIGHT -> "RMB"
+            ControllerActionType.EDIT -> "Edit"
+            ControllerActionType.HIDE -> "Hide"
             ControllerActionType.KEYBOARD -> {
                 val parts = mutableListOf<String>()
                 if (useCtrl && keyCode != KeyEvent.KEYCODE_CTRL_LEFT) parts.add("Ctrl")

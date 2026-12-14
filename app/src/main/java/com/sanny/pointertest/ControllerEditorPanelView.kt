@@ -41,7 +41,7 @@ object ControllerEditorPanelView {
         onScaleClicked: () -> Unit,
         onDoneClicked: () -> Unit,
         onDragToolbar: (Float, Float) -> Unit
-    ): Pair<View, (Boolean) -> Unit> {
+    ): Pair<View, (Boolean, Boolean) -> Unit> {
         val ctx = ContextThemeWrapper(baseContext, R.style.Theme_PointerTest)
         val density = ctx.resources.displayMetrics.density
         fun dp(v: Int): Int = (v * density).toInt()
@@ -132,13 +132,14 @@ object ControllerEditorPanelView {
         hScroll.addView(row)
         card.addView(hScroll)
 
-        val updateSelectionState: (Boolean) -> Unit = { hasSelection ->
+        val updateSelectionState: (Boolean, Boolean) -> Unit = { hasSelection, canDelete ->
             btnConfig.isEnabled = hasSelection
             btnConfig.alpha = if (hasSelection) 1f else 0.45f
-            btnDelete.isEnabled = hasSelection
-            btnDelete.alpha = if (hasSelection) 1f else 0.45f
+            val deleteEnabled = hasSelection && canDelete
+            btnDelete.isEnabled = deleteEnabled
+            btnDelete.alpha = if (deleteEnabled) 1f else 0.40f
         }
-        updateSelectionState(false)
+        updateSelectionState(false, false)
 
         return Pair(card, updateSelectionState)
     }
@@ -212,7 +213,8 @@ object ControllerEditorPanelView {
         onConfigChanged: (ControllerButtonConfig) -> Unit,
         onDelete: (String) -> Unit,
         onClose: () -> Unit,
-        maxHeightPx: Int = Int.MAX_VALUE
+        maxHeightPx: Int = Int.MAX_VALUE,
+        isControllerHidden: Boolean = false
     ): View {
         val ctx = ContextThemeWrapper(baseContext, R.style.Theme_PointerTest)
         val density = ctx.resources.displayMetrics.density
@@ -292,7 +294,7 @@ object ControllerEditorPanelView {
             onConfigChanged(working)
         }
 
-        // Tipe aksi: Keyboard / Klik Kiri / Klik Kanan
+        // Tipe aksi: Keyboard / Klik Kiri / Klik Kanan / Edit / Hide
         val tvTypeLabel = TextView(ctx).apply {
             text = "Fungsi Tombol"
             setTextColor(Color.parseColor("#B0B0B5"))
@@ -301,7 +303,10 @@ object ControllerEditorPanelView {
         }
         root.addView(tvTypeLabel)
 
-        val typeRow = LinearLayout(ctx).apply {
+        val typeRow1 = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        val typeRow2 = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
         }
 
@@ -309,10 +314,22 @@ object ControllerEditorPanelView {
         val keyboardSection = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
         }
+        val tvTypeHelper = TextView(ctx).apply {
+            setTextColor(Color.parseColor("#9CC2FF"))
+            textSize = 11f
+            setPadding(0, dp(6), 0, dp(2))
+            visibility = View.GONE
+        }
+        val lockHideTypeWhileHidden =
+            isControllerHidden && initialConfig.actionType == ControllerActionType.HIDE
+        var deleteStateUpdater: (() -> Unit)? = null
 
         fun refreshTypeHighlight() {
             for ((t, b) in typeButtons) {
                 val active = (t == working.actionType)
+                val locked = lockHideTypeWhileHidden && t != ControllerActionType.HIDE
+                b.isEnabled = !locked
+                b.alpha = if (locked) 0.45f else 1f
                 b.background = GradientDrawable().apply {
                     cornerRadius = dp(12).toFloat()
                     setColor(Color.parseColor(if (active) "#3E91FF" else "#2C2C2E"))
@@ -320,40 +337,89 @@ object ControllerEditorPanelView {
             }
             keyboardSection.visibility =
                 if (working.actionType == ControllerActionType.KEYBOARD) View.VISIBLE else View.GONE
+            when (working.actionType) {
+                ControllerActionType.EDIT -> {
+                    tvTypeHelper.text = "Ketuk tombol ini saat bermain untuk langsung membuka mode Edit controller."
+                    tvTypeHelper.visibility = View.VISIBLE
+                }
+                ControllerActionType.HIDE -> {
+                    tvTypeHelper.text = if (lockHideTypeWhileHidden) {
+                        "Controller sedang tersembunyi. Ketuk tombol Hide untuk menampilkan kembali; fungsi dan penghapusan dikunci sementara."
+                    } else {
+                        "Ketuk tombol ini untuk menyembunyikan tombol & joystick lain. Ketuk lagi untuk menampilkan kembali."
+                    }
+                    tvTypeHelper.visibility = View.VISIBLE
+                }
+                else -> {
+                    tvTypeHelper.visibility = View.GONE
+                }
+            }
+            deleteStateUpdater?.invoke()
         }
 
-        val types = listOf(
+        val typesRow1 = listOf(
             ControllerActionType.KEYBOARD to "Keyboard",
             ControllerActionType.MOUSE_LEFT to "Klik Kiri",
             ControllerActionType.MOUSE_RIGHT to "Klik Kanan"
         )
-        for ((type, title) in types) {
-            val btn = Button(ctx).apply {
+        val typesRow2 = listOf(
+            ControllerActionType.EDIT to "Edit",
+            ControllerActionType.HIDE to "Hide"
+        )
+
+        fun buildTypeButton(type: ControllerActionType, title: String): Button {
+            return Button(ctx).apply {
                 text = title
                 textSize = 12f
                 isAllCaps = false
                 setTextColor(Color.WHITE)
                 minWidth = 0
                 minimumWidth = 0
-                minHeight = dp(36)
-                minimumHeight = dp(36)
+                minHeight = dp(38)
+                minimumHeight = dp(38)
                 setPadding(dp(6), dp(4), dp(6), dp(4))
                 setOnClickListener {
                     if (!isBinding && working.actionType != type) {
+                        if (lockHideTypeWhileHidden && type != ControllerActionType.HIDE) {
+                            return@setOnClickListener
+                        }
                         updateAndNotify(working.copy(actionType = type))
                         refreshTypeHighlight()
                     }
                 }
             }
+        }
+
+        for ((index, pair) in typesRow1.withIndex()) {
+            val (type, title) = pair
+            val btn = buildTypeButton(type, title)
             typeButtons[type] = btn
-            typeRow.addView(
+            typeRow1.addView(
                 btn,
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginEnd = dp(4)
+                    if (index < typesRow1.lastIndex) marginEnd = dp(4)
                 }
             )
         }
-        root.addView(typeRow)
+        for ((index, pair) in typesRow2.withIndex()) {
+            val (type, title) = pair
+            val btn = buildTypeButton(type, title)
+            typeButtons[type] = btn
+            typeRow2.addView(
+                btn,
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (index < typesRow2.lastIndex) marginEnd = dp(4)
+                }
+            )
+        }
+        root.addView(typeRow1)
+        root.addView(
+            typeRow2,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(4)
+            }
+        )
+        root.addView(tvTypeHelper)
 
         // Bagian Keyboard (Modifier + Ketik Cepat + Grid Ringkas per Kelompok)
         val modLabel = TextView(ctx).apply {
@@ -838,6 +904,13 @@ object ControllerEditorPanelView {
         root.addView(seekAlpha)
 
         // Hapus Tombol di dalam area gulir (Batal & Selesai tetap di footer bawah)
+        val tvDeleteLockedNote = TextView(ctx).apply {
+            text = "Tombol Hide tidak dapat dihapus saat controller tersembunyi."
+            setTextColor(Color.parseColor("#FCA5A5"))
+            textSize = 11f
+            setPadding(0, dp(6), 0, 0)
+            visibility = View.GONE
+        }
         val btnDelete = Button(ctx).apply {
             text = "Hapus Tombol"
             textSize = 12f
@@ -850,17 +923,28 @@ object ControllerEditorPanelView {
                 setColor(Color.parseColor("#B91C1C"))
             }
             setOnClickListener {
+                if (isControllerHidden && working.actionType == ControllerActionType.HIDE) {
+                    return@setOnClickListener
+                }
                 isClosed = true
                 hideKeyboard(this)
                 onDelete(working.id)
             }
         }
+        deleteStateUpdater = {
+            val deleteBlocked = isControllerHidden && working.actionType == ControllerActionType.HIDE
+            btnDelete.isEnabled = !deleteBlocked
+            btnDelete.alpha = if (deleteBlocked) 0.40f else 1f
+            tvDeleteLockedNote.visibility = if (deleteBlocked) View.VISIBLE else View.GONE
+        }
+        deleteStateUpdater.invoke()
         root.addView(
             btnDelete,
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = dp(12)
             }
         )
+        root.addView(tvDeleteLockedNote)
 
         scroll.addView(root)
         dialogShell.addView(
@@ -1200,7 +1284,7 @@ object ControllerEditorPanelView {
             }
         }
 
-        val btnAddButton = makeChoiceButton("+ Tombol (Keyboard / Klik)", "#3E91FF", onAddButton)
+        val btnAddButton = makeChoiceButton("+ Tombol (Keyboard / Klik / Edit / Hide)", "#3E91FF", onAddButton)
         root.addView(
             btnAddButton,
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {

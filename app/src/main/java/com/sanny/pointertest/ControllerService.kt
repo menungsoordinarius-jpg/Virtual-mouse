@@ -35,6 +35,7 @@ class ControllerService : Service() {
         const val ACTION_ENTER_EDIT_MODE = "com.sanny.pointertest.ACTION_CONTROLLER_ENTER_EDIT"
         const val ACTION_EXIT_EDIT_MODE = "com.sanny.pointertest.ACTION_CONTROLLER_EXIT_EDIT"
         const val ACTION_REATTACH_OVERLAYS = "com.sanny.pointertest.ACTION_CONTROLLER_REATTACH"
+        const val ACTION_TOGGLE_HIDDEN = "com.sanny.pointertest.ACTION_CONTROLLER_TOGGLE_HIDE"
 
         @Volatile
         private var activeInstance: ControllerService? = null
@@ -85,6 +86,16 @@ class ControllerService : Service() {
             }
             val intent = Intent(context, ControllerService::class.java).apply {
                 action = ACTION_REATTACH_OVERLAYS
+            }
+            try {
+                context.startService(intent)
+            } catch (_: Throwable) {}
+        }
+
+        fun toggleControllerHidden(context: Context) {
+            if (activeInstance == null) return
+            val intent = Intent(context, ControllerService::class.java).apply {
+                action = ACTION_TOGGLE_HIDDEN
             }
             try {
                 context.startService(intent)
@@ -196,20 +207,13 @@ class ControllerService : Service() {
         }
 
         serviceScope.launch {
-            ControllerConfigStore.editButtonVisible.collect {
-                overlayManager.onEditButtonConfigChanged()
-            }
-        }
-
-        serviceScope.launch {
-            ControllerConfigStore.editButtonSizeDp.collect {
-                overlayManager.onEditButtonConfigChanged()
-            }
-        }
-
-        serviceScope.launch {
-            ControllerConfigStore.editButtonAlphaPercent.collect {
-                overlayManager.onEditButtonConfigChanged()
+            ControllerStateController.isControllerHidden.collect { hidden ->
+                overlayManager.onControllerHiddenChanged(hidden)
+                if (ControllerStateController.isControllerOn.value ||
+                    ControllerStateController.isEditMode.value
+                ) {
+                    updateNotification()
+                }
             }
         }
 
@@ -239,6 +243,7 @@ class ControllerService : Service() {
             ACTION_ENTER_EDIT_MODE -> handleEnterEditMode()
             ACTION_EXIT_EDIT_MODE -> handleExitEditMode()
             ACTION_REATTACH_OVERLAYS -> overlayManager.reattachOverlaysToFront()
+            ACTION_TOGGLE_HIDDEN -> handleToggleHidden()
             else -> {
                 if (ControllerStateController.isEditMode.value) {
                     handleEnterEditMode()
@@ -273,6 +278,7 @@ class ControllerService : Service() {
 
     private fun handleTurnOn() {
         ControllerStateController.setEditMode(false)
+        ControllerStateController.setControllerHidden(false)
         ControllerStateController.setControllerOn(true)
         dispatcher.setEditModeSuspended(false)
         dispatcher.activateController()
@@ -286,22 +292,33 @@ class ControllerService : Service() {
         dispatcher.setEditModeSuspended(false)
         dispatcher.deactivateController()
         ControllerStateController.setEditMode(false)
+        ControllerStateController.setControllerHidden(false)
         ControllerStateController.setControllerOn(false)
         overlayManager.hideAll()
         Logger.log("Controller", "Controller OFF")
         stopSelf()
     }
 
+    private fun handleToggleHidden() {
+        if (!ControllerStateController.isControllerOn.value || ControllerStateController.isEditMode.value) {
+            return
+        }
+        val hidden = ControllerStateController.toggleControllerHidden()
+        Logger.log(
+            "Controller",
+            if (hidden) "Controller disembunyikan (hanya tombol Hide tampil)" else "Controller ditampilkan kembali"
+        )
+    }
+
     private fun handleEnterEditMode() {
-        // Wajib lepaskan semua tombol & jeda UHID selama mode edit
+        // Lepaskan input controller yang sedang ditahan, tetapi pertahankan pointer & kunci sentuh tetap berjalan
         overlayManager.resetAllJoysticksVisuals()
-        dispatcher.setEditModeSuspended(true)
-        dispatcher.deactivateController()
+        dispatcher.releaseControllerOnlyInputs()
         ControllerStateController.setEditMode(true)
         ControllerStateController.setInputModeLabel("Mode Edit")
         overlayManager.show(editMode = true)
         updateNotification()
-        Logger.log("Controller", "Masuk mode edit controller")
+        Logger.log("Controller", "Masuk mode edit controller (pointer & kunci sentuh tetap aktif)")
     }
 
     private fun handleExitEditMode() {
@@ -311,10 +328,12 @@ class ControllerService : Service() {
         ControllerStateController.setEditMode(false)
         if (ControllerStateController.isControllerOn.value) {
             dispatcher.activateController()
+            dispatcher.refreshInputModeLabel()
             overlayManager.show(editMode = false)
             updateNotification()
             Logger.log("Controller", "Keluar mode edit -> kembali ke mode main")
         } else {
+            dispatcher.deactivateController()
             overlayManager.hideAll()
             Logger.log("Controller", "Keluar mode edit (controller OFF)")
             stopSelf()
@@ -388,11 +407,33 @@ class ControllerService : Service() {
         )
 
         val isEditing = ControllerStateController.isEditMode.value
-        val title = if (isEditing) "Controller: Mode Edit" else "Controller Game Aktif"
-        val text = if (isEditing) {
-            "Geser atau ketuk tombol untuk mengatur tata letak"
+        val isHidden = ControllerStateController.isControllerHidden.value
+
+        val editActionIntent = Intent(this, ControllerService::class.java).apply {
+            action = if (isEditing) ACTION_EXIT_EDIT_MODE else ACTION_ENTER_EDIT_MODE
+        }
+        val editActionPending = PendingIntent.getService(
+            this,
+            if (isEditing) 13 else 12,
+            editActionIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val editActionLabel = if (isEditing) {
+            getString(R.string.action_controller_edit_done)
         } else {
-            "Input: ${ControllerStateController.inputModeLabel.value}"
+            getString(R.string.controller_notification_edit)
+        }
+        val editActionIcon = if (isEditing) {
+            android.R.drawable.ic_menu_save
+        } else {
+            android.R.drawable.ic_menu_edit
+        }
+
+        val title = if (isEditing) "Controller: Mode Edit" else "Controller Game Aktif"
+        val text = when {
+            isEditing -> "Geser atau ketuk tombol untuk mengatur tata letak (pointer tetap aktif)"
+            isHidden -> "Controller disembunyikan | Input: ${ControllerStateController.inputModeLabel.value}"
+            else -> "Input: ${ControllerStateController.inputModeLabel.value}"
         }
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
@@ -400,6 +441,7 @@ class ControllerService : Service() {
             .setContentText(text)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentIntent(openPending)
+            .addAction(editActionIcon, editActionLabel, editActionPending)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Matikan", offPending)
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)

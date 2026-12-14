@@ -40,19 +40,17 @@ class ControllerOverlayManager(
     private var toolbarView: View? = null
     private var toolbarLp: WindowManager.LayoutParams? = null
     private var toolbarWm: WindowManager? = null
-    private var toolbarSelectionUpdater: ((Boolean) -> Unit)? = null
+    private var toolbarSelectionUpdater: ((Boolean, Boolean) -> Unit)? = null
 
     private var configPanelView: View? = null
     private var configPanelWm: WindowManager? = null
     private var addChooserView: View? = null
     private var addChooserWm: WindowManager? = null
-    private var editButtonView: ControllerEditButtonView? = null
-    private var editButtonLp: WindowManager.LayoutParams? = null
-    private var editButtonWm: WindowManager? = null
 
     private var screenWidth = 1080
     private var screenHeight = 2400
     private var isEditMode = false
+    private var isHidden = ControllerStateController.isControllerHidden.value
     private var isShown = false
     private var selectedButtonId: String? = null
     private var selectedElementType: SelectedElementType? = null
@@ -69,7 +67,6 @@ class ControllerOverlayManager(
         for (attached in attachedJoysticks.values) {
             list.add(attached.view)
         }
-        editButtonView?.let { list.add(it) }
         toolbarView?.let { list.add(it) }
         addChooserView?.let { list.add(it) }
         configPanelView?.let { list.add(it) }
@@ -80,6 +77,21 @@ class ControllerOverlayManager(
         recordHideHelper.onHideSettingChanged(enabled)
     }
 
+    fun onControllerHiddenChanged(hidden: Boolean) {
+        if (isHidden == hidden) return
+        isHidden = hidden
+        if (hidden) {
+            resetAllJoysticksVisuals()
+            dispatcher.releaseControllerOnlyInputs()
+        }
+        if (isShown) {
+            syncButtons(ControllerConfigStore.ensureLoaded(context))
+            syncJoysticks(ControllerConfigStore.ensureJoysticksLoaded(context))
+            recordHideHelper.startOrRefreshSession()
+            publishInteractionRects()
+        }
+    }
+
     fun updateScreenSize(width: Int, height: Int) {
         screenWidth = width.coerceAtLeast(1)
         screenHeight = height.coerceAtLeast(1)
@@ -87,14 +99,15 @@ class ControllerOverlayManager(
         if (isShown) {
             syncButtons(ControllerConfigStore.ensureLoaded(context))
             syncJoysticks(ControllerConfigStore.ensureJoysticksLoaded(context))
-            syncEditButton()
             clampToolbarPosition()
             recordHideHelper.scheduleReapplyAllActiveViews()
+            publishInteractionRects()
         }
     }
 
     fun show(editMode: Boolean) {
         isEditMode = editMode
+        isHidden = ControllerStateController.isControllerHidden.value
         isShown = true
         if (!editMode) {
             closeAddChooser()
@@ -108,34 +121,34 @@ class ControllerOverlayManager(
         val joysticks = ControllerConfigStore.ensureJoysticksLoaded(context)
         syncButtons(list)
         syncJoysticks(joysticks)
-        syncEditButton()
         if (editMode) {
             attachToolbarIfNeeded()
         } else {
             removeToolbar()
         }
+        publishInteractionRects()
         recordHideHelper.startOrRefreshSession()
     }
 
     fun hideAll() {
         isShown = false
         isEditMode = false
+        isHidden = false
         selectedButtonId = null
         selectedElementType = null
         recordHideHelper.onControllerHidden()
         closeAddChooser()
         closeConfigPanel()
         removeToolbar()
-        removeEditButton()
         removeAllButtonViews()
         removeAllJoystickViews()
         dispatcher.releaseAllJoystickKeys()
         ControllerStateController.setControllerButtonRects(emptyList())
         ControllerStateController.setRawControllerTargets(emptyList())
+        ControllerStateController.setControllerEditForwardRects(emptyList())
     }
 
     fun resetAllJoysticksVisuals() {
-        editButtonView?.forceCancelInteraction()
         for (attached in attachedButtons.values) {
             attached.view.forceReleaseVisual()
         }
@@ -152,12 +165,10 @@ class ControllerOverlayManager(
         closeAddChooser()
         closeConfigPanel()
         removeToolbar()
-        removeEditButton()
         removeAllButtonViews()
         removeAllJoystickViews()
         syncButtons(ControllerConfigStore.ensureLoaded(context))
         syncJoysticks(ControllerConfigStore.ensureJoysticksLoaded(context))
-        syncEditButton()
         if (isEditMode) {
             attachToolbarIfNeeded()
             if (wasConfigOpenForId != null) {
@@ -179,6 +190,7 @@ class ControllerOverlayManager(
                 }
             }
         }
+        publishInteractionRects()
         recordHideHelper.startOrRefreshSession()
     }
 
@@ -195,11 +207,6 @@ class ControllerOverlayManager(
     fun onJoysticksChanged(list: List<ControllerJoystickConfig>) {
         if (!isShown) return
         syncJoysticks(list)
-    }
-
-    fun onEditButtonConfigChanged() {
-        if (!isShown) return
-        syncEditButton()
     }
 
     private fun resolveTarget(): Pair<WindowManager?, Int> {
@@ -230,11 +237,17 @@ class ControllerOverlayManager(
         val (targetWm, layoutFlag) = resolveTarget()
         val wm = targetWm ?: return
 
-        val desiredIds = list.map { it.id }.toSet()
+        val visibleList = if (isHidden) {
+            list.filter { it.actionType == ControllerActionType.HIDE }
+        } else {
+            list
+        }
+
+        val desiredIds = visibleList.map { it.id }.toSet()
         val toRemove = attachedButtons.keys.filter { it !in desiredIds }
         for (id in toRemove) {
             attachedButtons.remove(id)?.let { attached ->
-                dispatcher.onButtonReleased(id)
+                dispatcher.onButtonReleased(id, isCancel = true)
                 try {
                     attached.wm.removeView(attached.view)
                 } catch (_: Throwable) {}
@@ -251,8 +264,13 @@ class ControllerOverlayManager(
         }
 
         val scalePercent = ControllerConfigStore.buttonScalePercent.value
-        for (cfg in list) {
-            val effectiveSizeDp = ((cfg.sizeDp * scalePercent) / 100f).roundToInt().coerceAtLeast(20)
+        for (cfg in visibleList) {
+            val baseSize = (cfg.sizeDp * scalePercent) / 100f
+            val effectiveSizeDp = if (!isEditMode && isHidden && cfg.actionType == ControllerActionType.HIDE) {
+                (baseSize * 0.65f).roundToInt().coerceAtLeast(32)
+            } else {
+                baseSize.roundToInt().coerceAtLeast(20)
+            }
             val sizePx = dpToPx(effectiveSizeDp)
             val maxX = (screenWidth - sizePx).coerceAtLeast(0)
             val maxY = (screenHeight - sizePx).coerceAtLeast(0)
@@ -264,7 +282,7 @@ class ControllerOverlayManager(
 
             val existing = attachedButtons[cfg.id]
             if (existing != null && existing.wm === wm && existing.lp.type == layoutFlag) {
-                existing.view.updateConfig(cfg, isEditMode, isSelected, scalePercent)
+                existing.view.updateConfig(cfg, isEditMode, isSelected, scalePercent, isHidden)
                 if (existing.lp.width != sizePx ||
                     existing.lp.height != sizePx ||
                     existing.lp.x != targetX ||
@@ -315,15 +333,16 @@ class ControllerOverlayManager(
             recordHideHelper.scheduleReapplyAllActiveViews()
         }
 
-        toolbarSelectionUpdater?.invoke(selectedButtonId != null)
-        publishButtonRects()
+        updateToolbarSelectionUi()
+        publishInteractionRects()
     }
 
     private fun syncJoysticks(list: List<ControllerJoystickConfig>) {
         val (targetWm, layoutFlag) = resolveTarget()
         val wm = targetWm ?: return
 
-        val desiredIds = list.map { it.id }.toSet()
+        val visibleList = if (isHidden) emptyList() else list
+        val desiredIds = visibleList.map { it.id }.toSet()
         val toRemove = attachedJoysticks.keys.filter { it !in desiredIds }
         for (id in toRemove) {
             attachedJoysticks.remove(id)?.let { attached ->
@@ -344,7 +363,7 @@ class ControllerOverlayManager(
             closeConfigPanel()
         }
 
-        for (cfg in list) {
+        for (cfg in visibleList) {
             val winW: Int
             val winH: Int
             val targetX: Int
@@ -426,167 +445,94 @@ class ControllerOverlayManager(
             recordHideHelper.scheduleReapplyAllActiveViews()
         }
 
-        toolbarSelectionUpdater?.invoke(selectedButtonId != null)
-        publishButtonRects()
+        updateToolbarSelectionUi()
+        publishInteractionRects()
     }
 
-    private fun syncEditButton() {
-        val shouldShow = isShown &&
-            !isEditMode &&
-            ControllerStateController.isControllerOn.value &&
-            ControllerConfigStore.editButtonVisible.value
-        if (!shouldShow) {
-            removeEditButton()
-            publishButtonRects()
-            return
+    private fun updateToolbarSelectionUi() {
+        val hasSelection = selectedButtonId != null
+        val canDelete = if (!hasSelection) {
+            false
+        } else if (isHidden && selectedElementType == SelectedElementType.BUTTON) {
+            attachedButtons[selectedButtonId]?.view?.config?.actionType != ControllerActionType.HIDE
+        } else {
+            true
         }
-
-        val (targetWm, layoutFlag) = resolveTarget()
-        val wm = targetWm ?: return
-
-        val sizeDp = ControllerConfigStore.editButtonSizeDp.value
-        val alphaPercent = ControllerConfigStore.editButtonAlphaPercent.value
-        val xRatio = ControllerConfigStore.editButtonXRatio.value
-        val yRatio = ControllerConfigStore.editButtonYRatio.value
-
-        val (winW, winH) = ControllerEditButtonView.computeWindowSizePx(context, sizeDp)
-        val clampedW = winW.coerceAtMost(screenWidth)
-        val clampedH = winH.coerceAtMost(screenHeight)
-        val maxX = (screenWidth - clampedW).coerceAtLeast(0)
-        val maxY = (screenHeight - clampedH).coerceAtLeast(0)
-        val targetX = (xRatio * maxX).toInt().coerceIn(0, maxX)
-        val targetY = (yRatio * maxY).toInt().coerceIn(0, maxY)
-
-        val existing = editButtonView
-        val existingLp = editButtonLp
-        val existingWm = editButtonWm
-        if (existing != null && existingLp != null && existingWm === wm && existingLp.type == layoutFlag) {
-            existing.updateAppearance(sizeDp, alphaPercent)
-            if (!existing.isCurrentlyDragging && (
-                    existingLp.width != clampedW ||
-                        existingLp.height != clampedH ||
-                        existingLp.x != targetX ||
-                        existingLp.y != targetY
-                    )
-            ) {
-                existingLp.width = clampedW
-                existingLp.height = clampedH
-                existingLp.x = targetX
-                existingLp.y = targetY
-                try {
-                    existingWm.updateViewLayout(existing, existingLp)
-                    recordHideHelper.protectUpdatedWindow(existing)
-                } catch (_: Throwable) {}
-            }
-            publishButtonRects()
-            return
-        }
-
-        removeEditButton()
-        val view = createEditButtonView(sizeDp, alphaPercent)
-        val lp = WindowManager.LayoutParams(
-            clampedW,
-            clampedH,
-            layoutFlag,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = targetX
-            y = targetY
-        }
-
-        try {
-            wm.addView(view, lp)
-            editButtonView = view
-            editButtonLp = lp
-            editButtonWm = wm
-            recordHideHelper.protectNewWindow(view)
-        } catch (t: Throwable) {
-            Logger.log("Controller", "Gagal memasang tombol Edit melayang: ${t.message}")
-        }
-        publishButtonRects()
+        toolbarSelectionUpdater?.invoke(hasSelection, canDelete)
     }
 
-    private fun createEditButtonView(sizeDp: Int, alphaPercent: Int): ControllerEditButtonView {
-        return ControllerEditButtonView(context).apply {
-            updateAppearance(sizeDp, alphaPercent)
-            onEditTap = {
-                if (isShown && !isEditMode && ControllerStateController.isControllerOn.value) {
-                    ControllerService.enterEditMode(context)
-                }
-            }
-            onDragMove = { dx, dy ->
-                val v = editButtonView
-                val lp = editButtonLp
-                val wm = editButtonWm
-                if (v != null && lp != null && wm != null) {
-                    val maxX = (screenWidth - lp.width).coerceAtLeast(0)
-                    val maxY = (screenHeight - lp.height).coerceAtLeast(0)
-                    lp.x = (lp.x + dx.roundToInt()).coerceIn(0, maxX)
-                    lp.y = (lp.y + dy.roundToInt()).coerceIn(0, maxY)
-                    try {
-                        wm.updateViewLayout(v, lp)
-                        recordHideHelper.protectUpdatedWindow(v)
-                    } catch (_: Throwable) {}
-                }
-            }
-            onDragEnd = {
-                val lp = editButtonLp
-                if (lp != null) {
-                    val maxX = (screenWidth - lp.width).coerceAtLeast(1)
-                    val maxY = (screenHeight - lp.height).coerceAtLeast(1)
-                    val newXRatio = (lp.x.toFloat() / maxX.toFloat()).coerceIn(0f, 1f)
-                    val newYRatio = (lp.y.toFloat() / maxY.toFloat()).coerceIn(0f, 1f)
-                    ControllerConfigStore.moveEditButton(context, newXRatio, newYRatio)
-                    publishButtonRects()
-                }
-            }
+    private fun readViewScreenRect(
+        view: View,
+        fallbackLp: WindowManager.LayoutParams? = null
+    ): Rect? {
+        if (view.visibility != View.VISIBLE) return null
+        val w = view.width
+        val h = view.height
+        if (view.isAttachedToWindow && w > 0 && h > 0) {
+            val loc = IntArray(2)
+            view.getLocationOnScreen(loc)
+            return Rect(loc[0], loc[1], loc[0] + w, loc[1] + h)
         }
-    }
-
-    private fun removeEditButton() {
-        val view = editButtonView ?: return
-        val wm = editButtonWm
-        editButtonView = null
-        editButtonLp = null
-        editButtonWm = null
-        view.forceCancelInteraction()
-        try {
-            wm?.removeView(view)
-        } catch (_: Throwable) {}
-    }
-
-    private fun publishButtonRects() {
-        if (!isShown || isEditMode) {
-            ControllerStateController.setControllerButtonRects(emptyList())
-            ControllerStateController.setRawControllerTargets(emptyList())
-            return
-        }
-        val extra = if (editButtonView != null && editButtonLp != null) 1 else 0
-        val rects = ArrayList<Rect>(attachedButtons.size + attachedJoysticks.size + extra)
-        val targets = ArrayList<RawControllerTarget>(attachedButtons.size + attachedJoysticks.size + extra)
-        val ebView = editButtonView
-        val ebLp = editButtonLp
-        if (ebView != null && ebLp != null) {
-            val left = ebLp.x
-            val top = ebLp.y
-            val right = left + ebLp.width
-            val bottom = top + ebLp.height
-            rects.add(Rect(left, top, right, bottom))
-            targets.add(
-                RawControllerTarget.EditButtonTarget(
-                    id = ControllerConfigStore.EDIT_BUTTON_TARGET_ID,
-                    left = left,
-                    top = top,
-                    right = right,
-                    bottom = bottom,
-                    view = ebView
-                )
+        if (fallbackLp != null && fallbackLp.width > 0 && fallbackLp.height > 0) {
+            return Rect(
+                fallbackLp.x,
+                fallbackLp.y,
+                fallbackLp.x + fallbackLp.width,
+                fallbackLp.y + fallbackLp.height
             )
         }
+        return null
+    }
+
+    private fun attachEditForwardLayoutWatcher(view: View) {
+        view.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            if (isShown && isEditMode &&
+                (left != oldLeft || top != oldTop || right != oldRight || bottom != oldBottom)
+            ) {
+                publishInteractionRects()
+            }
+        }
+        view.post {
+            if (isShown && isEditMode) {
+                publishInteractionRects()
+            }
+        }
+    }
+
+    private fun publishInteractionRects() {
+        if (!isShown) {
+            ControllerStateController.setControllerButtonRects(emptyList())
+            ControllerStateController.setRawControllerTargets(emptyList())
+            ControllerStateController.setControllerEditForwardRects(emptyList())
+            return
+        }
+
+        if (isEditMode) {
+            ControllerStateController.setControllerButtonRects(emptyList())
+            ControllerStateController.setRawControllerTargets(emptyList())
+            val editRects = ArrayList<Rect>(attachedButtons.size + attachedJoysticks.size + 4)
+            for (attached in attachedButtons.values) {
+                readViewScreenRect(attached.view, attached.lp)?.let { editRects.add(it) }
+            }
+            for (attached in attachedJoysticks.values) {
+                readViewScreenRect(attached.view, attached.lp)?.let { editRects.add(it) }
+            }
+            toolbarView?.let { tv ->
+                readViewScreenRect(tv, toolbarLp)?.let { editRects.add(it) }
+            }
+            addChooserView?.let { chooser ->
+                readViewScreenRect(chooser)?.let { editRects.add(it) }
+            }
+            configPanelView?.let { panel ->
+                readViewScreenRect(panel)?.let { editRects.add(it) }
+            }
+            ControllerStateController.setControllerEditForwardRects(editRects)
+            return
+        }
+
+        ControllerStateController.setControllerEditForwardRects(emptyList())
+        val rects = ArrayList<Rect>(attachedButtons.size + attachedJoysticks.size)
+        val targets = ArrayList<RawControllerTarget>(attachedButtons.size + attachedJoysticks.size)
         for (attached in attachedButtons.values) {
             val lp = attached.lp
             val left = lp.x
@@ -635,12 +581,12 @@ class ControllerOverlayManager(
         scalePercent: Int
     ): ControllerButtonView {
         return ControllerButtonView(context, cfg).apply {
-            updateConfig(cfg, isEditMode, isSelected, scalePercent)
+            updateConfig(cfg, isEditMode, isSelected, scalePercent, isHidden)
             onPlayPress = { pressedConfig ->
                 dispatcher.onButtonPressed(pressedConfig)
             }
-            onPlayRelease = { buttonId ->
-                dispatcher.onButtonReleased(buttonId)
+            onPlayRelease = { buttonId, isCancel ->
+                dispatcher.onButtonReleased(buttonId, isCancel)
             }
             onEditTap = { tappedConfig ->
                 val wasAlreadySelected =
@@ -648,7 +594,7 @@ class ControllerOverlayManager(
                 selectedButtonId = tappedConfig.id
                 selectedElementType = SelectedElementType.BUTTON
                 refreshButtonSelectionVisuals()
-                toolbarSelectionUpdater?.invoke(true)
+                updateToolbarSelectionUi()
                 if (wasAlreadySelected || configPanelView != null) {
                     openConfigPanel(tappedConfig)
                 }
@@ -664,6 +610,7 @@ class ControllerOverlayManager(
                         attached.wm.updateViewLayout(attached.view, attached.lp)
                         recordHideHelper.protectUpdatedWindow(attached.view)
                     } catch (_: Throwable) {}
+                    publishInteractionRects()
                 }
             }
             onEditDragEnd = { buttonId ->
@@ -676,7 +623,8 @@ class ControllerOverlayManager(
                     selectedButtonId = buttonId
                     selectedElementType = SelectedElementType.BUTTON
                     ControllerConfigStore.moveButton(context, buttonId, newXRatio, newYRatio)
-                    toolbarSelectionUpdater?.invoke(true)
+                    updateToolbarSelectionUi()
+                    publishInteractionRects()
                 }
             }
         }
@@ -697,7 +645,7 @@ class ControllerOverlayManager(
                 selectedButtonId = tappedConfig.id
                 selectedElementType = SelectedElementType.JOYSTICK
                 refreshButtonSelectionVisuals()
-                toolbarSelectionUpdater?.invoke(true)
+                updateToolbarSelectionUi()
                 if (wasAlreadySelected || configPanelView != null) {
                     openJoystickConfigPanel(tappedConfig)
                 }
@@ -713,6 +661,7 @@ class ControllerOverlayManager(
                         attached.wm.updateViewLayout(attached.view, attached.lp)
                         recordHideHelper.protectUpdatedWindow(attached.view)
                     } catch (_: Throwable) {}
+                    publishInteractionRects()
                 }
             }
             onEditDragEnd = { joyId ->
@@ -725,18 +674,22 @@ class ControllerOverlayManager(
                     selectedButtonId = joyId
                     selectedElementType = SelectedElementType.JOYSTICK
                     ControllerConfigStore.moveJoystick(context, joyId, newXRatio, newYRatio)
-                    toolbarSelectionUpdater?.invoke(true)
+                    updateToolbarSelectionUi()
+                    publishInteractionRects()
                 }
             }
         }
     }
 
     private fun refreshButtonSelectionVisuals() {
+        val scalePercent = ControllerConfigStore.buttonScalePercent.value
         for ((id, attached) in attachedButtons) {
             attached.view.updateConfig(
                 attached.view.config,
                 isEditMode,
-                isEditMode && selectedElementType == SelectedElementType.BUTTON && id == selectedButtonId
+                isEditMode && selectedElementType == SelectedElementType.BUTTON && id == selectedButtonId,
+                scalePercent,
+                isHidden
             )
         }
         for ((id, attached) in attachedJoysticks) {
@@ -750,7 +703,8 @@ class ControllerOverlayManager(
 
     private fun attachToolbarIfNeeded() {
         if (toolbarView != null) {
-            toolbarSelectionUpdater?.invoke(selectedButtonId != null)
+            updateToolbarSelectionUi()
+            publishInteractionRects()
             return
         }
         val (targetWm, layoutFlag) = resolveTarget()
@@ -776,15 +730,21 @@ class ControllerOverlayManager(
             onDeleteClicked = {
                 val id = selectedButtonId ?: return@createToolbarView
                 val type = selectedElementType
-                closeConfigPanel()
-                selectedButtonId = null
-                selectedElementType = null
                 if (type == SelectedElementType.JOYSTICK) {
+                    closeConfigPanel()
+                    selectedButtonId = null
+                    selectedElementType = null
                     dispatcher.releaseJoystick(id)
                     ControllerConfigStore.removeJoystick(context, id)
                 } else {
-                    ControllerConfigStore.removeButton(context, id)
+                    if (!ControllerConfigStore.removeButton(context, id)) {
+                        return@createToolbarView
+                    }
+                    closeConfigPanel()
+                    selectedButtonId = null
+                    selectedElementType = null
                 }
+                updateToolbarSelectionUi()
             },
             onScaleClicked = {
                 openGlobalScalePanel()
@@ -803,6 +763,7 @@ class ControllerOverlayManager(
                     toolbarWm?.updateViewLayout(tv, lp)
                     recordHideHelper.protectUpdatedWindow(tv)
                 } catch (_: Throwable) {}
+                publishInteractionRects()
             }
         )
 
@@ -826,8 +787,10 @@ class ControllerOverlayManager(
             toolbarLp = lp
             toolbarWm = wm
             toolbarSelectionUpdater = selectionUpdater
-            selectionUpdater(selectedButtonId != null)
+            updateToolbarSelectionUi()
+            attachEditForwardLayoutWatcher(view)
             recordHideHelper.protectNewWindow(view)
+            publishInteractionRects()
         } catch (t: Throwable) {
             Logger.log("Controller", "Gagal memasang toolbar edit: ${t.message}")
         }
@@ -890,7 +853,9 @@ class ControllerOverlayManager(
             wm.addView(chooser, lp)
             addChooserView = chooser
             addChooserWm = wm
+            attachEditForwardLayoutWatcher(chooser)
             recordHideHelper.protectNewWindow(chooser)
+            publishInteractionRects()
         } catch (t: Throwable) {
             Logger.log("Controller", "Gagal membuka pemilih elemen controller: ${t.message}")
         }
@@ -904,6 +869,7 @@ class ControllerOverlayManager(
         try {
             wm?.removeView(view)
         } catch (_: Throwable) {}
+        publishInteractionRects()
     }
 
     private fun clampToolbarPosition() {
@@ -918,6 +884,7 @@ class ControllerOverlayManager(
             wm.updateViewLayout(tv, lp)
             recordHideHelper.protectUpdatedWindow(tv)
         } catch (_: Throwable) {}
+        publishInteractionRects()
     }
 
     private fun getVisibleWindowBoundsPx(wm: WindowManager): Pair<Int, Int> {
@@ -953,14 +920,17 @@ class ControllerOverlayManager(
             baseContext = context,
             initialConfig = config,
             maxHeightPx = maxHeight,
+            isControllerHidden = isHidden,
             onConfigChanged = { updated ->
                 ControllerConfigStore.updateButton(context, updated)
             },
             onDelete = { id ->
-                closeConfigPanel()
-                selectedButtonId = null
-                selectedElementType = null
-                ControllerConfigStore.removeButton(context, id)
+                if (ControllerConfigStore.removeButton(context, id)) {
+                    closeConfigPanel()
+                    selectedButtonId = null
+                    selectedElementType = null
+                    updateToolbarSelectionUi()
+                }
             },
             onClose = {
                 closeConfigPanel()
@@ -987,7 +957,9 @@ class ControllerOverlayManager(
             wm.addView(panel, lp)
             configPanelView = panel
             configPanelWm = wm
+            attachEditForwardLayoutWatcher(panel)
             recordHideHelper.protectNewWindow(panel)
+            publishInteractionRects()
         } catch (t: Throwable) {
             Logger.log("Controller", "Gagal membuka panel atur tombol: ${t.message}")
         }
@@ -1029,7 +1001,9 @@ class ControllerOverlayManager(
             wm.addView(panel, lp)
             configPanelView = panel
             configPanelWm = wm
+            attachEditForwardLayoutWatcher(panel)
             recordHideHelper.protectNewWindow(panel)
+            publishInteractionRects()
         } catch (t: Throwable) {
             Logger.log("Controller", "Gagal membuka panel skala tombol: ${t.message}")
         }
@@ -1089,7 +1063,9 @@ class ControllerOverlayManager(
             wm.addView(panel, lp)
             configPanelView = panel
             configPanelWm = wm
+            attachEditForwardLayoutWatcher(panel)
             recordHideHelper.protectNewWindow(panel)
+            publishInteractionRects()
         } catch (t: Throwable) {
             Logger.log("Controller", "Gagal membuka panel atur joystick: ${t.message}")
         }
@@ -1107,6 +1083,7 @@ class ControllerOverlayManager(
         try {
             wm?.removeView(view)
         } catch (_: Throwable) {}
+        publishInteractionRects()
     }
 
     private fun removeToolbar() {
@@ -1119,6 +1096,7 @@ class ControllerOverlayManager(
         try {
             wm?.removeView(view)
         } catch (_: Throwable) {}
+        publishInteractionRects()
     }
 
     private fun removeAllButtonViews() {

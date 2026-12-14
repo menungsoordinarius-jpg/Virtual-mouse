@@ -20,6 +20,9 @@ object ControllerStateController {
     private val _isEditMode = MutableStateFlow(false)
     val isEditMode: StateFlow<Boolean> = _isEditMode.asStateFlow()
 
+    private val _isControllerHidden = MutableStateFlow(false)
+    val isControllerHidden: StateFlow<Boolean> = _isControllerHidden.asStateFlow()
+
     private val _isUhidHardwareReady = MutableStateFlow(false)
     val isUhidHardwareReady: StateFlow<Boolean> = _isUhidHardwareReady.asStateFlow()
 
@@ -42,38 +45,50 @@ object ControllerStateController {
     var rawControllerTargets: List<RawControllerTarget> = emptyList()
         private set
 
+    @Volatile
+    var controllerEditForwardRects: List<Rect> = emptyList()
+        private set
+
     private val _inputModeLabel = MutableStateFlow("Mati")
     val inputModeLabel: StateFlow<String> = _inputModeLabel.asStateFlow()
 
     fun setControllerOn(on: Boolean) {
         _isControllerOn.value = on
         if (!on) {
+            _isControllerHidden.value = false
             _controllerButtonRects.value = emptyList()
             rawControllerTargets = emptyList()
             if (!_isEditMode.value) {
                 _inputModeLabel.value = "Mati"
             }
+        } else {
+            _isControllerHidden.value = false
         }
     }
 
     fun setEditMode(editing: Boolean) {
         _isEditMode.value = editing
-        if (editing) {
-            _isUhidHardwareReady.value = false
-            _isUhidMouseActive.value = false
-            _isRawTouchMouseActive.value = false
-            _isTouchLockGrabActive.value = false
-            _hasRawTouchFingerDown.value = false
-            rawControllerTargets = emptyList()
-        } else if (!_isControllerOn.value) {
-            _inputModeLabel.value = "Mati"
+        if (!editing) {
+            controllerEditForwardRects = emptyList()
+            if (!_isControllerOn.value) {
+                _inputModeLabel.value = "Mati"
+            }
         }
+    }
+
+    fun setControllerHidden(hidden: Boolean) {
+        _isControllerHidden.value = hidden
+    }
+
+    fun toggleControllerHidden(): Boolean {
+        val next = !_isControllerHidden.value
+        _isControllerHidden.value = next
+        return next
     }
 
     fun setUhidMouseActive(active: Boolean) {
         _isUhidHardwareReady.value = active
         _isUhidMouseActive.value = active &&
-            !_isEditMode.value &&
             (PointerModeController.appMode.value == PointerAppMode.SYSTEM_MOUSE)
         if (!active) {
             _isRawTouchMouseActive.value = false
@@ -84,7 +99,6 @@ object ControllerStateController {
 
     fun syncUhidMouseRoutingForAppMode(appMode: PointerAppMode) {
         val active = _isUhidHardwareReady.value &&
-            !_isEditMode.value &&
             (appMode == PointerAppMode.SYSTEM_MOUSE)
         _isUhidMouseActive.value = active
         if (!active) {
@@ -117,6 +131,10 @@ object ControllerStateController {
 
     fun setRawControllerTargets(targets: List<RawControllerTarget>) {
         rawControllerTargets = targets
+    }
+
+    fun setControllerEditForwardRects(rects: List<Rect>) {
+        controllerEditForwardRects = rects.map { Rect(it) }
     }
 
     fun setInputModeLabel(label: String) {
@@ -154,15 +172,6 @@ sealed class RawControllerTarget {
         val config: ControllerJoystickConfig,
         val view: ControllerJoystickView
     ) : RawControllerTarget()
-
-    class EditButtonTarget(
-        override val id: String,
-        override val left: Int,
-        override val top: Int,
-        override val right: Int,
-        override val bottom: Int,
-        val view: ControllerEditButtonView
-    ) : RawControllerTarget()
 }
 
 object ControllerConfigStore {
@@ -178,13 +187,6 @@ object ControllerConfigStore {
     private const val KEY_SYSTEM_TOUCH_LOCK_FORWARD_EDGES = "system_touch_lock_forward_edges"
     private const val KEY_SYSTEM_TOUCH_LOCK_EDGE_WIDTH_DP = "system_touch_lock_edge_width_dp"
     private const val KEY_HIDE_FROM_RECORDING = "hide_controller_from_recording"
-    private const val KEY_EDIT_BUTTON_VISIBLE = "floating_edit_button_visible"
-    private const val KEY_EDIT_BUTTON_SIZE_DP = "floating_edit_button_size_dp"
-    private const val KEY_EDIT_BUTTON_ALPHA_PERCENT = "floating_edit_button_alpha_percent"
-    private const val KEY_EDIT_BUTTON_X_RATIO = "floating_edit_button_x_ratio"
-    private const val KEY_EDIT_BUTTON_Y_RATIO = "floating_edit_button_y_ratio"
-
-    const val EDIT_BUTTON_TARGET_ID = "__controller_floating_edit_button__"
 
     const val MIN_CAMERA_SENSITIVITY = 0.2f
     const val MAX_CAMERA_SENSITIVITY = 3.0f
@@ -201,17 +203,6 @@ object ControllerConfigStore {
     const val MIN_TOUCH_LOCK_EDGE_WIDTH_DP = 16
     const val MAX_TOUCH_LOCK_EDGE_WIDTH_DP = 80
     const val DEFAULT_TOUCH_LOCK_EDGE_WIDTH_DP = 32
-
-    const val MIN_EDIT_BUTTON_SIZE_DP = 28
-    const val MAX_EDIT_BUTTON_SIZE_DP = 140
-    const val DEFAULT_EDIT_BUTTON_SIZE_DP = 44
-
-    const val MIN_EDIT_BUTTON_ALPHA_PERCENT = 15
-    const val MAX_EDIT_BUTTON_ALPHA_PERCENT = 100
-    const val DEFAULT_EDIT_BUTTON_ALPHA_PERCENT = 85
-
-    const val DEFAULT_EDIT_BUTTON_X_RATIO = 0.5f
-    const val DEFAULT_EDIT_BUTTON_Y_RATIO = 0.06f
 
     private val _buttons = MutableStateFlow<List<ControllerButtonConfig>>(emptyList())
     val buttons: StateFlow<List<ControllerButtonConfig>> = _buttons.asStateFlow()
@@ -245,21 +236,6 @@ object ControllerConfigStore {
 
     private val _hideFromRecording = MutableStateFlow(true)
     val hideFromRecording: StateFlow<Boolean> = _hideFromRecording.asStateFlow()
-
-    private val _editButtonVisible = MutableStateFlow(true)
-    val editButtonVisible: StateFlow<Boolean> = _editButtonVisible.asStateFlow()
-
-    private val _editButtonSizeDp = MutableStateFlow(DEFAULT_EDIT_BUTTON_SIZE_DP)
-    val editButtonSizeDp: StateFlow<Int> = _editButtonSizeDp.asStateFlow()
-
-    private val _editButtonAlphaPercent = MutableStateFlow(DEFAULT_EDIT_BUTTON_ALPHA_PERCENT)
-    val editButtonAlphaPercent: StateFlow<Int> = _editButtonAlphaPercent.asStateFlow()
-
-    private val _editButtonXRatio = MutableStateFlow(DEFAULT_EDIT_BUTTON_X_RATIO)
-    val editButtonXRatio: StateFlow<Float> = _editButtonXRatio.asStateFlow()
-
-    private val _editButtonYRatio = MutableStateFlow(DEFAULT_EDIT_BUTTON_Y_RATIO)
-    val editButtonYRatio: StateFlow<Float> = _editButtonYRatio.asStateFlow()
 
     @Volatile
     private var isInitialized = false
@@ -314,17 +290,6 @@ object ControllerConfigStore {
         val storedEdgeWidthDp = prefs.getInt(KEY_SYSTEM_TOUCH_LOCK_EDGE_WIDTH_DP, DEFAULT_TOUCH_LOCK_EDGE_WIDTH_DP)
         _systemTouchLockEdgeWidthDp.value = normalizeTouchLockEdgeWidthDp(storedEdgeWidthDp)
         _hideFromRecording.value = prefs.getBoolean(KEY_HIDE_FROM_RECORDING, true)
-        _editButtonVisible.value = prefs.getBoolean(KEY_EDIT_BUTTON_VISIBLE, true)
-        _editButtonSizeDp.value = normalizeEditButtonSizeDp(
-            prefs.getInt(KEY_EDIT_BUTTON_SIZE_DP, DEFAULT_EDIT_BUTTON_SIZE_DP)
-        )
-        _editButtonAlphaPercent.value = normalizeEditButtonAlphaPercent(
-            prefs.getInt(KEY_EDIT_BUTTON_ALPHA_PERCENT, DEFAULT_EDIT_BUTTON_ALPHA_PERCENT)
-        )
-        val storedEditX = prefs.getFloat(KEY_EDIT_BUTTON_X_RATIO, DEFAULT_EDIT_BUTTON_X_RATIO)
-        val storedEditY = prefs.getFloat(KEY_EDIT_BUTTON_Y_RATIO, DEFAULT_EDIT_BUTTON_Y_RATIO)
-        _editButtonXRatio.value = if (storedEditX.isFinite()) storedEditX.coerceIn(0f, 1f) else DEFAULT_EDIT_BUTTON_X_RATIO
-        _editButtonYRatio.value = if (storedEditY.isFinite()) storedEditY.coerceIn(0f, 1f) else DEFAULT_EDIT_BUTTON_Y_RATIO
 
         _buttons.value = loaded
         _joysticks.value = loadedJoysticks
@@ -416,42 +381,6 @@ object ControllerConfigStore {
         }
     }
 
-    fun setEditButtonVisible(context: Context, visible: Boolean) {
-        val prev = _editButtonVisible.value
-        _editButtonVisible.value = visible
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putBoolean(KEY_EDIT_BUTTON_VISIBLE, visible).apply()
-        if (prev != visible) {
-            Logger.log("Controller", "Tombol Edit melayang=${if (visible) "ON" else "OFF"}")
-        }
-    }
-
-    fun setEditButtonSizeDp(context: Context, sizeDp: Int) {
-        val normalized = normalizeEditButtonSizeDp(sizeDp)
-        _editButtonSizeDp.value = normalized
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putInt(KEY_EDIT_BUTTON_SIZE_DP, normalized).apply()
-    }
-
-    fun setEditButtonAlphaPercent(context: Context, alphaPercent: Int) {
-        val normalized = normalizeEditButtonAlphaPercent(alphaPercent)
-        _editButtonAlphaPercent.value = normalized
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putInt(KEY_EDIT_BUTTON_ALPHA_PERCENT, normalized).apply()
-    }
-
-    fun moveEditButton(context: Context, xRatio: Float, yRatio: Float) {
-        val cx = if (xRatio.isFinite()) xRatio.coerceIn(0f, 1f) else DEFAULT_EDIT_BUTTON_X_RATIO
-        val cy = if (yRatio.isFinite()) yRatio.coerceIn(0f, 1f) else DEFAULT_EDIT_BUTTON_Y_RATIO
-        _editButtonXRatio.value = cx
-        _editButtonYRatio.value = cy
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit()
-            .putFloat(KEY_EDIT_BUTTON_X_RATIO, cx)
-            .putFloat(KEY_EDIT_BUTTON_Y_RATIO, cy)
-            .apply()
-    }
-
     private fun normalizeDoubleTapWaitMs(waitMs: Int): Int {
         return waitMs.coerceIn(MIN_UHID_DOUBLE_TAP_WAIT_MS, MAX_UHID_DOUBLE_TAP_WAIT_MS)
     }
@@ -464,18 +393,24 @@ object ControllerConfigStore {
         return widthDp.coerceIn(MIN_TOUCH_LOCK_EDGE_WIDTH_DP, MAX_TOUCH_LOCK_EDGE_WIDTH_DP)
     }
 
-    private fun normalizeEditButtonSizeDp(sizeDp: Int): Int {
-        return sizeDp.coerceIn(MIN_EDIT_BUTTON_SIZE_DP, MAX_EDIT_BUTTON_SIZE_DP)
-    }
-
-    private fun normalizeEditButtonAlphaPercent(alphaPercent: Int): Int {
-        return alphaPercent.coerceIn(MIN_EDIT_BUTTON_ALPHA_PERCENT, MAX_EDIT_BUTTON_ALPHA_PERCENT)
-    }
-
     private fun normalizeSensitivity(value: Float): Float {
         if (!value.isFinite()) return DEFAULT_CAMERA_SENSITIVITY
         val stepped = (value * 10f).roundToInt() / 10f
         return stepped.coerceIn(MIN_CAMERA_SENSITIVITY, MAX_CAMERA_SENSITIVITY)
+    }
+
+    fun hasEditButton(list: List<ControllerButtonConfig> = _buttons.value): Boolean {
+        return list.any { it.actionType == ControllerActionType.EDIT }
+    }
+
+    @Synchronized
+    fun restoreEditButton(context: Context): Boolean {
+        val current = ensureLoaded(context).toMutableList()
+        if (hasEditButton(current)) return false
+        current.add(defaultEditButtonConfig())
+        commit(context, current)
+        Logger.log("Controller", "Tombol Edit dipulihkan ke tata letak.")
+        return true
     }
 
     @Synchronized
@@ -498,9 +433,17 @@ object ControllerConfigStore {
     }
 
     @Synchronized
-    fun removeButton(context: Context, buttonId: String) {
-        val current = ensureLoaded(context).filterNot { it.id == buttonId }
-        commit(context, current)
+    fun removeButton(context: Context, buttonId: String): Boolean {
+        val current = ensureLoaded(context)
+        val target = current.firstOrNull { it.id == buttonId } ?: return false
+        if (ControllerStateController.isControllerHidden.value &&
+            target.actionType == ControllerActionType.HIDE
+        ) {
+            Logger.log("Controller", "Tombol Hide tidak dapat dihapus saat controller tersembunyi.")
+            return false
+        }
+        commit(context, current.filterNot { it.id == buttonId })
+        return true
     }
 
     @Synchronized
@@ -578,8 +521,21 @@ object ControllerConfigStore {
         prefs.edit().putString(KEY_JOYSTICKS_JSON, ControllerKeyCatalog.encodeJoystickListToJson(list)).apply()
     }
 
+    private fun defaultEditButtonConfig(): ControllerButtonConfig {
+        return ControllerButtonConfig(
+            id = "default_edit",
+            label = "Edit",
+            xRatio = 0.50f,
+            yRatio = 0.06f,
+            sizeDp = 52,
+            alphaPercent = 80,
+            actionType = ControllerActionType.EDIT
+        )
+    }
+
     private fun defaultStarterButtons(): List<ControllerButtonConfig> {
         return listOf(
+            defaultEditButtonConfig(),
             ControllerButtonConfig(
                 id = "default_space",
                 label = "SPACE",

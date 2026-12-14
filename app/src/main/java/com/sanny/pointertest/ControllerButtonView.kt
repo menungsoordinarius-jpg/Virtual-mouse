@@ -31,8 +31,11 @@ class ControllerButtonView(
     var scalePercent: Int = ControllerConfigStore.DEFAULT_BUTTON_SCALE_PERCENT
         private set
 
+    var isControllerHidden: Boolean = false
+        private set
+
     var onPlayPress: ((ControllerButtonConfig) -> Unit)? = null
-    var onPlayRelease: ((String) -> Unit)? = null
+    var onPlayRelease: ((String, Boolean) -> Unit)? = null
     var onEditTap: ((ControllerButtonConfig) -> Unit)? = null
     var onEditDragMove: ((String, Float, Float) -> Unit)? = null
     var onEditDragEnd: ((String) -> Unit)? = null
@@ -75,12 +78,14 @@ class ControllerButtonView(
         newConfig: ControllerButtonConfig,
         editMode: Boolean,
         selected: Boolean,
-        newScalePercent: Int = scalePercent
+        newScalePercent: Int = scalePercent,
+        controllerHidden: Boolean = isControllerHidden
     ) {
         val idChanged = config.id != newConfig.id
         config = newConfig
         isEditMode = editMode
         isSelectedInEdit = selected
+        isControllerHidden = controllerHidden
         scalePercent = newScalePercent.coerceIn(
             ControllerConfigStore.MIN_BUTTON_SCALE_PERCENT,
             ControllerConfigStore.MAX_BUTTON_SCALE_PERCENT
@@ -111,14 +116,25 @@ class ControllerButtonView(
         }
     }
 
+    private fun isDimmedHideButton(): Boolean {
+        return !isEditMode && isControllerHidden && config.actionType == ControllerActionType.HIDE
+    }
+
     private fun effectiveSizeDp(): Int {
-        return ((config.sizeDp * scalePercent) / 100f).roundToInt().coerceAtLeast(20)
+        val base = ((config.sizeDp * scalePercent) / 100f)
+        return if (isDimmedHideButton()) {
+            (base * 0.65f).roundToInt().coerceAtLeast(32)
+        } else {
+            base.roundToInt().coerceAtLeast(20)
+        }
     }
 
     private fun applyVisualState() {
         val displaySizeDp = effectiveSizeDp()
+        val dimmedHide = isDimmedHideButton()
         labelView.text = config.label
         val textSp = when {
+            dimmedHide -> if (displaySizeDp >= 48) 10.5f else 9f
             config.label.length >= 6 -> if (displaySizeDp >= 110) 13f else 10f
             config.label.length >= 4 -> if (displaySizeDp >= 110) 14f else 11f
             displaySizeDp >= 140 -> 18f
@@ -138,6 +154,8 @@ class ControllerButtonView(
             val baseColor = when (config.actionType) {
                 ControllerActionType.MOUSE_LEFT -> Color.argb(fillAlpha, 34, 139, 94)
                 ControllerActionType.MOUSE_RIGHT -> Color.argb(fillAlpha, 180, 95, 30)
+                ControllerActionType.EDIT -> Color.argb(fillAlpha, 58, 96, 178)
+                ControllerActionType.HIDE -> Color.argb(fillAlpha, 64, 88, 104)
                 ControllerActionType.KEYBOARD -> Color.argb(fillAlpha, 28, 30, 38)
             }
             bgDrawable.setColor(baseColor)
@@ -150,6 +168,21 @@ class ControllerButtonView(
             bgDrawable.setStroke(strokePx, strokeColor)
             labelView.alpha = 1f
             alpha = 1f
+        } else if (dimmedHide) {
+            val fillColor = if (isPlayPressed) {
+                Color.argb(210, 62, 145, 255)
+            } else {
+                Color.argb(135, 32, 42, 52)
+            }
+            bgDrawable.setColor(fillColor)
+            val strokeColor = if (isPlayPressed) {
+                Color.WHITE
+            } else {
+                Color.argb(95, 255, 255, 255)
+            }
+            bgDrawable.setStroke((1f * density).toInt().coerceAtLeast(1), strokeColor)
+            labelView.alpha = if (isPlayPressed) 1f else 0.85f
+            alpha = if (isPlayPressed) 1f else minOf(userAlpha, 0.42f)
         } else {
             val fillColor = if (isPlayPressed) {
                 Color.argb(220, 62, 145, 255)
@@ -157,6 +190,8 @@ class ControllerButtonView(
                 when (config.actionType) {
                     ControllerActionType.MOUSE_LEFT -> Color.argb(190, 30, 120, 82)
                     ControllerActionType.MOUSE_RIGHT -> Color.argb(190, 165, 85, 28)
+                    ControllerActionType.EDIT -> Color.argb(195, 52, 86, 162)
+                    ControllerActionType.HIDE -> Color.argb(190, 52, 72, 86)
                     ControllerActionType.KEYBOARD -> Color.argb(190, 28, 30, 38)
                 }
             }
@@ -225,10 +260,11 @@ class ControllerButtonView(
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                val isCancel = (event.actionMasked == MotionEvent.ACTION_CANCEL)
                 if (isPlayPressed) {
                     isPlayPressed = false
                     applyVisualState()
-                    onPlayRelease?.invoke(config.id)
+                    onPlayRelease?.invoke(config.id, isCancel)
                 }
                 return true
             }

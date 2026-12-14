@@ -12,14 +12,9 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.text.Editable
 import android.text.TextUtils
-import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.View
-import android.view.inputmethod.EditorInfo
-import android.view.inputmethod.InputMethodManager
-import android.widget.EditText
 import android.widget.SeekBar
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -55,9 +50,6 @@ class MainActivity : AppCompatActivity() {
     private var isUpdatingForwardKeyboardSwitch = false
     private var isUpdatingForwardEdgesSwitch = false
     private var isUpdatingHideControllerSwitch = false
-    private var isUpdatingEditButtonVisibleSwitch = false
-    private var isUpdatingEditButtonSizeText = false
-    private var isUpdatingEditButtonAlphaText = false
 
     private val overlayPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -171,9 +163,6 @@ class MainActivity : AppCompatActivity() {
         updateCameraSensitivityUi(ControllerConfigStore.cameraSensitivity.value)
         updateButtonScaleUi(ControllerConfigStore.buttonScalePercent.value)
         updateHideControllerSwitch(ControllerConfigStore.hideFromRecording.value)
-        updateEditButtonVisibleSwitch(ControllerConfigStore.editButtonVisible.value)
-        updateEditButtonSizeUi(ControllerConfigStore.editButtonSizeDp.value)
-        updateEditButtonAlphaUi(ControllerConfigStore.editButtonAlphaPercent.value)
         updateUhidClickModeUi(ControllerConfigStore.uhidClickMode.value)
         updateUhidDoubleTapWaitUi(ControllerConfigStore.uhidDoubleTapWaitMs.value)
         updateSystemTouchLockSwitch(ControllerConfigStore.systemTouchLockEnabled.value)
@@ -506,35 +495,15 @@ class MainActivity : AppCompatActivity() {
             ControllerConfigStore.setHideFromRecording(this, isChecked)
         }
 
-        updateEditButtonVisibleSwitch(ControllerConfigStore.editButtonVisible.value)
-        binding.switchShowFloatingEditButton.setOnCheckedChangeListener { _, isChecked ->
-            if (isUpdatingEditButtonVisibleSwitch) return@setOnCheckedChangeListener
-            ControllerConfigStore.setEditButtonVisible(this, isChecked)
+        binding.btnWarningEnterEditMode.setOnClickListener {
+            startControllerAction(PendingStartTarget.CONTROLLER_EDIT)
         }
 
-        setupEditButtonNumericField(
-            editText = binding.etEditButtonSizeDp,
-            currentValueProvider = { ControllerConfigStore.editButtonSizeDp.value },
-            minVal = ControllerConfigStore.MIN_EDIT_BUTTON_SIZE_DP,
-            maxVal = ControllerConfigStore.MAX_EDIT_BUTTON_SIZE_DP,
-            isSyncingFlag = { isUpdatingEditButtonSizeText },
-            setSyncingFlag = { isUpdatingEditButtonSizeText = it },
-            onCommitValue = { newSize ->
-                ControllerConfigStore.setEditButtonSizeDp(this, newSize)
+        binding.btnWarningRestoreEditButton.setOnClickListener {
+            if (ControllerConfigStore.restoreEditButton(this)) {
+                Toast.makeText(this, "Tombol Edit dipulihkan", Toast.LENGTH_SHORT).show()
             }
-        )
-
-        setupEditButtonNumericField(
-            editText = binding.etEditButtonAlphaPercent,
-            currentValueProvider = { ControllerConfigStore.editButtonAlphaPercent.value },
-            minVal = ControllerConfigStore.MIN_EDIT_BUTTON_ALPHA_PERCENT,
-            maxVal = ControllerConfigStore.MAX_EDIT_BUTTON_ALPHA_PERCENT,
-            isSyncingFlag = { isUpdatingEditButtonAlphaText },
-            setSyncingFlag = { isUpdatingEditButtonAlphaText = it },
-            onCommitValue = { newAlpha ->
-                ControllerConfigStore.setEditButtonAlphaPercent(this, newAlpha)
-            }
-        )
+        }
 
         updateUhidClickModeUi(ControllerConfigStore.uhidClickMode.value)
         binding.cardUhidClickDoubleTap.setOnClickListener {
@@ -825,20 +794,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         lifecycleScope.launch {
-            ControllerConfigStore.editButtonVisible.collect { visible ->
-                updateEditButtonVisibleSwitch(visible)
-            }
-        }
-
-        lifecycleScope.launch {
-            ControllerConfigStore.editButtonSizeDp.collect { sizeDp ->
-                updateEditButtonSizeUi(sizeDp)
-            }
-        }
-
-        lifecycleScope.launch {
-            ControllerConfigStore.editButtonAlphaPercent.collect { alphaPercent ->
-                updateEditButtonAlphaUi(alphaPercent)
+            ControllerConfigStore.buttons.collect {
+                updateControllerUi()
             }
         }
 
@@ -943,95 +900,6 @@ class MainActivity : AppCompatActivity() {
         isUpdatingHideControllerSwitch = false
     }
 
-    private fun updateEditButtonVisibleSwitch(visible: Boolean) {
-        isUpdatingEditButtonVisibleSwitch = true
-        binding.switchShowFloatingEditButton.isChecked = visible
-        isUpdatingEditButtonVisibleSwitch = false
-    }
-
-    private fun updateEditButtonSizeUi(sizeDp: Int) {
-        if (binding.etEditButtonSizeDp.hasFocus()) return
-        val target = sizeDp.toString()
-        if (binding.etEditButtonSizeDp.text?.toString() != target) {
-            isUpdatingEditButtonSizeText = true
-            binding.etEditButtonSizeDp.setText(target)
-            binding.etEditButtonSizeDp.setSelection(target.length)
-            isUpdatingEditButtonSizeText = false
-        }
-    }
-
-    private fun updateEditButtonAlphaUi(alphaPercent: Int) {
-        if (binding.etEditButtonAlphaPercent.hasFocus()) return
-        val target = alphaPercent.toString()
-        if (binding.etEditButtonAlphaPercent.text?.toString() != target) {
-            isUpdatingEditButtonAlphaText = true
-            binding.etEditButtonAlphaPercent.setText(target)
-            binding.etEditButtonAlphaPercent.setSelection(target.length)
-            isUpdatingEditButtonAlphaText = false
-        }
-    }
-
-    private fun setupEditButtonNumericField(
-        editText: EditText,
-        currentValueProvider: () -> Int,
-        minVal: Int,
-        maxVal: Int,
-        isSyncingFlag: () -> Boolean,
-        setSyncingFlag: (Boolean) -> Unit,
-        onCommitValue: (Int) -> Unit
-    ) {
-        setSyncingFlag(true)
-        val initialStr = currentValueProvider().coerceIn(minVal, maxVal).toString()
-        editText.setText(initialStr)
-        editText.setSelection(initialStr.length)
-        setSyncingFlag(false)
-
-        fun finalizeField() {
-            val parsed = editText.text?.toString()?.trim()?.toIntOrNull()
-            val clamped = (parsed ?: currentValueProvider()).coerceIn(minVal, maxVal)
-            onCommitValue(clamped)
-            val normalized = clamped.toString()
-            if (editText.text?.toString() != normalized) {
-                setSyncingFlag(true)
-                editText.setText(normalized)
-                editText.setSelection(normalized.length)
-                setSyncingFlag(false)
-            }
-        }
-
-        editText.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
-            override fun afterTextChanged(s: Editable?) {
-                if (isSyncingFlag()) return
-                val parsed = s?.toString()?.trim()?.toIntOrNull() ?: return
-                if (parsed in minVal..maxVal) {
-                    onCommitValue(parsed)
-                }
-            }
-        })
-
-        editText.setOnFocusChangeListener { _, hasFocus ->
-            if (!hasFocus) {
-                finalizeField()
-            }
-        }
-
-        editText.setOnEditorActionListener { v, actionId, _ ->
-            if (actionId == EditorInfo.IME_ACTION_DONE) {
-                finalizeField()
-                v.clearFocus()
-                try {
-                    val imm = getSystemService(InputMethodManager::class.java)
-                    imm?.hideSoftInputFromWindow(v.windowToken, 0)
-                } catch (_: Throwable) {}
-                true
-            } else {
-                false
-            }
-        }
-    }
-
     private fun updateControllerUi() {
         val isOn = ControllerStateController.isControllerOn.value
         val isEdit = ControllerStateController.isEditMode.value
@@ -1043,6 +911,9 @@ class MainActivity : AppCompatActivity() {
         binding.btnEditController.text = getString(
             if (isEdit) R.string.action_controller_edit_done else R.string.action_controller_edit
         )
+
+        val missingEdit = isOn && !ControllerConfigStore.hasEditButton(ControllerConfigStore.buttons.value)
+        binding.layoutControllerNoEditWarning.visibility = if (missingEdit) View.VISIBLE else View.GONE
 
         binding.tvControllerStatus.text = statusLabel
         when {
@@ -1136,8 +1007,7 @@ class MainActivity : AppCompatActivity() {
     private fun updateModeWarnings(appMode: PointerAppMode = PointerModeController.appMode.value) {
         val shizukuReady = PointerModeController.isShizukuReady()
         val pointerRunning = PointerServiceController.isServiceRunning.value
-        val editMode = ControllerStateController.isEditMode.value
-        val uhidReady = ControllerStateController.isUhidHardwareReady.value && !editMode
+        val uhidReady = ControllerStateController.isUhidHardwareReady.value
 
         binding.tvSystemMouseCardWarning.visibility =
             if (appMode == PointerAppMode.SYSTEM_MOUSE && !uhidReady) View.VISIBLE else View.GONE
@@ -1146,7 +1016,6 @@ class MainActivity : AppCompatActivity() {
             if (!uhidReady) View.VISIBLE else View.GONE
         binding.tvSystemMouseUhidWarning.text = when {
             !shizukuReady -> getString(R.string.system_mouse_uhid_warn_no_shizuku)
-            editMode -> getString(R.string.system_mouse_uhid_warn_edit_mode)
             !pointerRunning -> getString(R.string.system_mouse_uhid_warn_pointer_stopped)
             else -> getString(R.string.system_mouse_uhid_warn_pending)
         }

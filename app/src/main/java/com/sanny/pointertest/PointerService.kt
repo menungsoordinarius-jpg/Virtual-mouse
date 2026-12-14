@@ -957,8 +957,7 @@ class PointerService : Service() {
     private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
         BackendSelector.evaluate()
         if (PointerModeController.appMode.value == PointerAppMode.SYSTEM_MOUSE &&
-            PointerServiceController.isServiceRunning.value &&
-            !ControllerStateController.isEditMode.value
+            PointerServiceController.isServiceRunning.value
         ) {
             ControllerInputHub.get(applicationContext).retryUhidIfNeeded()
         }
@@ -978,8 +977,7 @@ class PointerService : Service() {
         Shizuku.OnRequestPermissionResultListener { _, _ ->
             BackendSelector.evaluate()
             if (PointerModeController.appMode.value == PointerAppMode.SYSTEM_MOUSE &&
-                PointerServiceController.isServiceRunning.value &&
-                !ControllerStateController.isEditMode.value
+                PointerServiceController.isServiceRunning.value
             ) {
                 ControllerInputHub.get(applicationContext).retryUhidIfNeeded()
             }
@@ -3148,7 +3146,6 @@ class PointerService : Service() {
                         merge(
                             ControllerStateController.isRawTouchMouseActive,
                             ControllerStateController.isUhidMouseActive,
-                            ControllerStateController.isEditMode,
                             PointerModeController.appMode
                         ).first {
                             isServiceDestroyed ||
@@ -3201,7 +3198,6 @@ class PointerService : Service() {
             !ControllerStateController.hasRawTouchFingerDown.value ||
             !rawStreamOn ||
             !ControllerStateController.isUhidMouseActive.value ||
-            ControllerStateController.isEditMode.value ||
             PointerModeController.appMode.value != PointerAppMode.SYSTEM_MOUSE
     }
 
@@ -3213,7 +3209,6 @@ class PointerService : Service() {
                     ControllerStateController.isRawTouchMouseActive,
                     ControllerStateController.isTouchLockGrabActive,
                     ControllerStateController.isUhidMouseActive,
-                    ControllerStateController.isEditMode,
                     PointerModeController.appMode
                 ).first {
                     shouldStopWaitingForRawFingerUp()
@@ -3630,7 +3625,6 @@ class PointerService : Service() {
 
     private fun isUhidMouseRoutingActive(): Boolean {
         return PointerModeController.appMode.value == PointerAppMode.SYSTEM_MOUSE &&
-            !ControllerStateController.isEditMode.value &&
             ControllerStateController.isUhidMouseActive.value
     }
 
@@ -3683,10 +3677,9 @@ class PointerService : Service() {
         serviceScope.launch {
             combine(
                 PointerServiceController.isServiceRunning,
-                PointerModeController.appMode,
-                ControllerStateController.isEditMode
-            ) { running, appMode, editMode ->
-                running && appMode == PointerAppMode.SYSTEM_MOUSE && !editMode
+                PointerModeController.appMode
+            ) { running, appMode ->
+                running && appMode == PointerAppMode.SYSTEM_MOUSE
             }.collect { active ->
                 if (isServiceDestroyed) return@collect
                 ControllerInputHub.get(applicationContext).setSystemMouseActive(active)
@@ -3701,17 +3694,15 @@ class PointerService : Service() {
             var lastUseTouchLock: Boolean? = null
             combine(
                 ControllerStateController.isUhidMouseActive,
-                ControllerStateController.isEditMode,
                 PointerModeController.appMode,
                 ControllerStateController.isRawTouchMouseActive,
                 ControllerStateController.isTouchLockGrabActive
             ) { values ->
                 val uhidActive = values[0] as Boolean
-                val editMode = values[1] as Boolean
-                val appMode = values[2] as PointerAppMode
-                val rawActive = values[3] as Boolean
-                val touchLockActive = values[4] as Boolean
-                val useHw = uhidActive && !editMode && appMode == PointerAppMode.SYSTEM_MOUSE
+                val appMode = values[1] as PointerAppMode
+                val rawActive = values[2] as Boolean
+                val touchLockActive = values[3] as Boolean
+                val useHw = uhidActive && appMode == PointerAppMode.SYSTEM_MOUSE
                 Triple(useHw, useHw && rawActive, touchLockActive)
             }.collect { (useHardwareCursor, useRawGetevent, touchLockActive) ->
                 applyCursorAppearanceAndVisibility(useHardwareCursor)

@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.ServiceConnection
 import android.os.Binder
+import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
@@ -66,7 +67,9 @@ class ControllerInputDispatcher(private val appContext: Context) {
     private val pressedKeyboardButtons = LinkedHashMap<String, ControllerButtonConfig>()
     private val pressedJoystickKeys = LinkedHashMap<String, Set<Int>>()
     private val pressedMouseButtons = LinkedHashMap<String, Int>()
+    private val pressedActionButtons = LinkedHashMap<String, ControllerActionType>()
     private val heldFallbackKeyDownTimes = LinkedHashMap<Int, Long>()
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     // State mouse UHID (tombol dari overlay Controller dan tombol dari TouchZoneView dipisah lalu di-OR-kan)
     private var controllerMouseButtonsMask = 0
@@ -170,8 +173,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
         hitTestMode = RawTouchGestureProcessor.SlotHitTestMode.DRIVE_CONTROLLER_DIRECTLY,
         callbacks = object : RawTouchGestureProcessor.Callbacks {
             override fun canEmitRawMouseMove(): Boolean {
-                return !ControllerStateController.isEditMode.value &&
-                    ControllerStateController.isUhidMouseActive.value &&
+                return ControllerStateController.isUhidMouseActive.value &&
                     ControllerStateController.isTouchLockGrabActive.value &&
                     PointerModeController.mode.value == PointerMode.MOUSE &&
                     PointerServiceController.isServiceRunning.value
@@ -213,8 +215,8 @@ class ControllerInputDispatcher(private val appContext: Context) {
                 onButtonPressed(config)
             }
 
-            override fun onControllerButtonUp(buttonId: String) {
-                onButtonReleased(buttonId)
+            override fun onControllerButtonUp(buttonId: String, isCancel: Boolean) {
+                onButtonReleased(buttonId, isCancel)
             }
 
             override fun onForwardedTouchActions(actions: List<ForwardedTouchOp>) {
@@ -765,18 +767,16 @@ class ControllerInputDispatcher(private val appContext: Context) {
         touchRoutingJob = scope.launch(ioDispatcher) {
             combine(
                 ControllerStateController.isUhidMouseActive,
-                ControllerStateController.isEditMode,
                 PointerModeController.appMode,
                 PointerServiceController.isServiceRunning,
                 ControllerConfigStore.systemTouchLockEnabled
             ) { values ->
                 val uhidActive = values[0] as Boolean
-                val editMode = values[1] as Boolean
-                val appMode = values[2] as PointerAppMode
-                val pointerRunning = values[3] as Boolean
-                val lockSettingOn = values[4] as Boolean
+                val appMode = values[1] as PointerAppMode
+                val pointerRunning = values[2] as Boolean
+                val lockSettingOn = values[3] as Boolean
                 Triple(
-                    !editMode && appMode == PointerAppMode.SYSTEM_MOUSE && uhidActive,
+                    appMode == PointerAppMode.SYSTEM_MOUSE && uhidActive,
                     pointerRunning,
                     lockSettingOn
                 )
@@ -935,12 +935,21 @@ class ControllerInputDispatcher(private val appContext: Context) {
                     syncPressedKeyboardStateLocked()
                 }
             }
+
+            ControllerActionType.EDIT,
+            ControllerActionType.HIDE -> {
+                synchronized(stateLock) {
+                    if (!isControllerActive || ControllerStateController.isEditMode.value) return
+                    pressedActionButtons[button.id] = button.actionType
+                }
+            }
         }
     }
 
-    fun onButtonReleased(buttonId: String) {
+    fun onButtonReleased(buttonId: String, isCancel: Boolean = false) {
         var releaseMouseButton: Int? = null
         var hadKeyboard = false
+        var triggerActionType: ControllerActionType? = null
 
         synchronized(stateLock) {
             val removedMouse = pressedMouseButtons.remove(buttonId)
@@ -949,6 +958,14 @@ class ControllerInputDispatcher(private val appContext: Context) {
             }
             if (pressedKeyboardButtons.remove(buttonId) != null) {
                 hadKeyboard = true
+            }
+            val removedAction = pressedActionButtons.remove(buttonId)
+            if (removedAction != null &&
+                !isCancel &&
+                isControllerActive &&
+                !ControllerStateController.isEditMode.value
+            ) {
+                triggerActionType = removedAction
             }
         }
 
@@ -959,6 +976,19 @@ class ControllerInputDispatcher(private val appContext: Context) {
             scope.launch(ioDispatcher) {
                 syncPressedKeyboardStateLocked()
             }
+        }
+        when (triggerActionType) {
+            ControllerActionType.EDIT -> {
+                mainHandler.post {
+                    ControllerService.enterEditMode(appContext)
+                }
+            }
+            ControllerActionType.HIDE -> {
+                mainHandler.post {
+                    ControllerService.toggleControllerHidden(appContext)
+                }
+            }
+            else -> Unit
         }
     }
 
@@ -1131,6 +1161,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
             pressedMouseButtons.clear()
             pressedKeyboardButtons.clear()
             pressedJoystickKeys.clear()
+            pressedActionButtons.clear()
             controllerMouseButtonsMask = 0
         }
 
@@ -1186,6 +1217,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
             pressedMouseButtons.clear()
             pressedKeyboardButtons.clear()
             pressedJoystickKeys.clear()
+            pressedActionButtons.clear()
             controllerMouseButtonsMask = 0
             touchZoneMouseButtonsMask = 0
             resetMouseMotionStateLocked()
@@ -1313,6 +1345,10 @@ class ControllerInputDispatcher(private val appContext: Context) {
             MotionEvent.BUTTON_TERTIARY -> 0x04
             else -> 0
         }
+    }
+
+    fun refreshInputModeLabel() {
+        updateActiveInputModeLabelLocked()
     }
 
     private fun updateActiveInputModeLabelLocked() {
