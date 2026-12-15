@@ -32,16 +32,23 @@ import com.google.android.material.card.MaterialCardView
  */
 object ControllerEditorPanelView {
 
+    data class ToolbarHandle(
+        val view: View,
+        val updateSelection: (Boolean, Boolean) -> Unit,
+        val updateLayoutLabel: (String) -> Unit
+    )
+
     @SuppressLint("ClickableViewAccessibility")
     fun createToolbarView(
         baseContext: Context,
+        initialLayoutLabel: String,
         onAddClicked: () -> Unit,
         onConfigClicked: () -> Unit,
         onDeleteClicked: () -> Unit,
         onScaleClicked: () -> Unit,
         onDoneClicked: () -> Unit,
         onDragToolbar: (Float, Float) -> Unit
-    ): Pair<View, (Boolean, Boolean) -> Unit> {
+    ): ToolbarHandle {
         val ctx = ContextThemeWrapper(baseContext, R.style.Theme_PointerTest)
         val density = ctx.resources.displayMetrics.density
         fun dp(v: Int): Int = (v * density).toInt()
@@ -92,6 +99,30 @@ object ControllerEditorPanelView {
         }
         row.addView(dragHandle)
 
+        val tvLayoutBadge = TextView(ctx).apply {
+            text = initialLayoutLabel
+            textSize = 11f
+            setTextColor(Color.parseColor("#DCEBFF"))
+            maxLines = 1
+            maxWidth = dp(110)
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(Color.parseColor("#2A3E91FF"))
+                setStroke(dp(1), Color.parseColor("#663E91FF"))
+            }
+        }
+        row.addView(
+            tvLayoutBadge,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginEnd = dp(4)
+            }
+        )
+
         fun makeActionBtn(label: String, bgHex: String, onClick: () -> Unit): Button {
             return Button(ctx).apply {
                 text = label
@@ -141,7 +172,11 @@ object ControllerEditorPanelView {
         }
         updateSelectionState(false, false)
 
-        return Pair(card, updateSelectionState)
+        val updateLayoutLabel: (String) -> Unit = { newLabel ->
+            tvLayoutBadge.text = newLabel
+        }
+
+        return ToolbarHandle(card, updateSelectionState, updateLayoutLabel)
     }
 
     private class BoundedDialogLayout(

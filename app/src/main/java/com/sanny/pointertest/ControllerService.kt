@@ -7,13 +7,20 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.view.WindowManager
 import androidx.core.app.NotificationCompat
@@ -23,6 +30,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import rikka.shizuku.Shizuku
+import kotlin.math.abs
+import kotlin.math.sqrt
 
 class ControllerService : Service() {
 
@@ -36,9 +46,49 @@ class ControllerService : Service() {
         const val ACTION_EXIT_EDIT_MODE = "com.sanny.pointertest.ACTION_CONTROLLER_EXIT_EDIT"
         const val ACTION_REATTACH_OVERLAYS = "com.sanny.pointertest.ACTION_CONTROLLER_REATTACH"
         const val ACTION_TOGGLE_HIDDEN = "com.sanny.pointertest.ACTION_CONTROLLER_TOGGLE_HIDE"
+        const val ACTION_SYNC_AUTO_STATE = "com.sanny.pointertest.ACTION_CONTROLLER_SYNC_AUTO"
+        const val ACTION_TOGGLE_AUTO_PAUSE = "com.sanny.pointertest.ACTION_CONTROLLER_TOGGLE_AUTO_PAUSE"
+        const val EXTRA_EDIT_GROUP_ID = "com.sanny.pointertest.EXTRA_EDIT_GROUP_ID"
+        const val EXTRA_EDIT_ORIENTATION_KEY = "com.sanny.pointertest.EXTRA_EDIT_ORIENTATION_KEY"
 
         @Volatile
         private var activeInstance: ControllerService? = null
+
+        fun syncAutoController(context: Context) {
+            val appCtx = context.applicationContext
+            val groups = AppGroupStore.ensureLoaded(appCtx)
+            val hasStandby = AppGroupStore.hasStandbyEligibleGroup(groups)
+            val manualOn = ControllerStateController.isManualControllerOn.value
+            val editMode = ControllerStateController.isEditMode.value
+
+            if (!hasStandby && !manualOn && !editMode) {
+                ForegroundAppMonitor.setMonitoringEnabled(appCtx, false)
+                ControllerStateController.setAutoStandbyActive(false)
+                val svc = activeInstance
+                if (svc != null) {
+                    val intent = Intent(appCtx, ControllerService::class.java).apply {
+                        action = ACTION_SYNC_AUTO_STATE
+                    }
+                    try {
+                        appCtx.startService(intent)
+                    } catch (_: Throwable) {}
+                }
+                return
+            }
+
+            val intent = Intent(appCtx, ControllerService::class.java).apply {
+                action = ACTION_SYNC_AUTO_STATE
+            }
+            try {
+                if (activeInstance != null) {
+                    appCtx.startService(intent)
+                } else {
+                    ContextCompat.startForegroundService(appCtx, intent)
+                }
+            } catch (t: Throwable) {
+                Logger.log("AutoApp", "Gagal menyinkronkan ControllerService otomatis: ${t.message}")
+            }
+        }
 
         fun turnControllerOn(context: Context) {
             val intent = Intent(context, ControllerService::class.java).apply {
@@ -49,6 +99,7 @@ class ControllerService : Service() {
 
         fun turnControllerOff(context: Context) {
             if (activeInstance == null) {
+                ControllerStateController.setManualControllerOn(false)
                 ControllerStateController.setControllerOn(false)
                 ControllerStateController.setEditMode(false)
                 return
@@ -59,9 +110,41 @@ class ControllerService : Service() {
             context.startService(intent)
         }
 
+        fun toggleAutoPause(context: Context) {
+            val appCtx = context.applicationContext
+            if (activeInstance == null) {
+                val next = !ControllerStateController.isAutoPaused.value
+                ControllerStateController.setAutoPaused(next)
+                if (!next) {
+                    ControllerStateController.setShakePausedPackage(null)
+                }
+                syncAutoController(appCtx)
+                return
+            }
+            val intent = Intent(appCtx, ControllerService::class.java).apply {
+                action = ACTION_TOGGLE_AUTO_PAUSE
+            }
+            try {
+                appCtx.startService(intent)
+            } catch (_: Throwable) {}
+        }
+
         fun enterEditMode(context: Context) {
             val intent = Intent(context, ControllerService::class.java).apply {
                 action = ACTION_ENTER_EDIT_MODE
+            }
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun enterEditModeForGroup(
+            context: Context,
+            groupId: String,
+            orientationKey: String = ControllerConfigStore.DEFAULT_ORIENTATION_KEY
+        ) {
+            val intent = Intent(context, ControllerService::class.java).apply {
+                action = ACTION_ENTER_EDIT_MODE
+                putExtra(EXTRA_EDIT_GROUP_ID, groupId)
+                putExtra(EXTRA_EDIT_ORIENTATION_KEY, orientationKey)
             }
             ContextCompat.startForegroundService(context, intent)
         }
@@ -140,7 +223,7 @@ class ControllerService : Service() {
             if (svc != null && !svc.isServiceDestroyed) {
                 svc.mainHandler.post {
                     if (!svc.isServiceDestroyed) {
-                        svc.overlayManager.resetAllJoysticksVisuals()
+                        svc.handleSafetyStopFromShake()
                     }
                 }
             }
@@ -170,6 +253,42 @@ class ControllerService : Service() {
     private var windowManager: WindowManager? = null
     private var isServiceDestroyed = false
 
+    private var sensorManager: SensorManager? = null
+    private var shakeHandlerThread: HandlerThread? = null
+    private var shakeHandler: Handler? = null
+    private var isShakeListenerRegistered = false
+    private var lastShakePeakTimeMs = 0L
+    private val shakeEventTimesMs = ArrayDeque<Long>()
+
+    @Volatile
+    private var hasTriggeredShakeForSession = false
+
+    private val shizukuBinderListener = Shizuku.OnBinderReceivedListener {
+        if (!isServiceDestroyed) {
+            mainHandler.post {
+                if (!isServiceDestroyed &&
+                    (ControllerStateController.isControllerOn.value ||
+                        ControllerStateController.isAutoStandbyActive.value)
+                ) {
+                    dispatcher.retryUhidIfNeeded()
+                }
+            }
+        }
+    }
+
+    private val shizukuPermListener = Shizuku.OnRequestPermissionResultListener { _, grantResult ->
+        if (grantResult == PackageManager.PERMISSION_GRANTED && !isServiceDestroyed) {
+            mainHandler.post {
+                if (!isServiceDestroyed &&
+                    (ControllerStateController.isControllerOn.value ||
+                        ControllerStateController.isAutoStandbyActive.value)
+                ) {
+                    dispatcher.retryUhidIfNeeded()
+                }
+            }
+        }
+    }
+
     private val displayListener = object : DisplayManager.DisplayListener {
         override fun onDisplayAdded(displayId: Int) {}
         override fun onDisplayRemoved(displayId: Int) {}
@@ -178,15 +297,66 @@ class ControllerService : Service() {
         }
     }
 
+    private val shakeSensorListener = object : SensorEventListener {
+        override fun onSensorChanged(event: SensorEvent?) {
+            if (event == null || event.sensor.type != Sensor.TYPE_ACCELEROMETER) return
+            if (isServiceDestroyed || hasTriggeredShakeForSession) return
+            if (!GeneralAppSettings.shakeToStopEnabled.value) return
+
+            val x = event.values[0].toDouble()
+            val y = event.values[1].toDouble()
+            val z = event.values[2].toDouble()
+            val magnitude = sqrt(x * x + y * y + z * z)
+            val linearAccel = abs(magnitude - SensorManager.GRAVITY_EARTH.toDouble())
+            if (linearAccel <= PointerConfig.shakeThreshold.toDouble()) return
+
+            val now = SystemClock.uptimeMillis()
+            if (lastShakePeakTimeMs > 0L && (now - lastShakePeakTimeMs) < PointerConfig.shakeMinGapMs) {
+                return
+            }
+            lastShakePeakTimeMs = now
+
+            while (shakeEventTimesMs.isNotEmpty() &&
+                (now - shakeEventTimesMs.first()) > PointerConfig.shakeWindowMs
+            ) {
+                shakeEventTimesMs.removeFirst()
+            }
+
+            shakeEventTimesMs.addLast(now)
+            if (shakeEventTimesMs.size >= PointerConfig.shakeCount) {
+                shakeEventTimesMs.clear()
+                lastShakePeakTimeMs = 0L
+                hasTriggeredShakeForSession = true
+                Logger.log("Shake", "Goyang HP terdeteksi oleh ControllerService; mematikan controller yang tampil.")
+                mainHandler.post {
+                    if (!isServiceDestroyed) {
+                        handleSafetyStopFromShake()
+                    }
+                }
+            }
+        }
+
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         activeInstance = this
         createNotificationChannel()
+        ControllerConfigStore.ensureLoaded(applicationContext)
+        AppGroupStore.ensureLoaded(applicationContext)
+        GeneralAppSettings.ensureLoaded(applicationContext)
+
         windowManager = getSystemService(WindowManager::class.java)
         displayManager = getSystemService(DisplayManager::class.java)
         displayManager?.registerDisplayListener(displayListener, mainHandler)
+
+        try {
+            Shizuku.addBinderReceivedListener(shizukuBinderListener)
+            Shizuku.addRequestPermissionResultListener(shizukuPermListener)
+        } catch (_: Throwable) {}
 
         dispatcher = ControllerInputHub.get(applicationContext)
         overlayManager = ControllerOverlayManager(this, dispatcher)
@@ -234,18 +404,66 @@ class ControllerService : Service() {
         }
 
         serviceScope.launch {
-            KeyboardAccessibilityService.isConnected.collect {
+            KeyboardAccessibilityService.isConnected.collect { connected ->
                 overlayManager.reattachOverlaysToFront()
+                ForegroundAppMonitor.onAccessibilityConnectedStateChanged(applicationContext, connected)
+                if (ControllerStateController.isControllerOn.value ||
+                    ControllerStateController.isEditMode.value ||
+                    ControllerStateController.isAutoStandbyActive.value
+                ) {
+                    updateNotification()
+                }
+            }
+        }
+
+        serviceScope.launch {
+            ControllerConfigStore.activeLayoutDisplayName.collect { displayName ->
+                overlayManager.onActiveLayoutDisplayNameChanged(displayName)
+                if (ControllerStateController.isControllerOn.value ||
+                    ControllerStateController.isEditMode.value
+                ) {
+                    updateNotification()
+                }
             }
         }
 
         serviceScope.launch {
             ControllerStateController.inputModeLabel.collect {
                 if (ControllerStateController.isControllerOn.value ||
-                    ControllerStateController.isEditMode.value
+                    ControllerStateController.isEditMode.value ||
+                    ControllerStateController.isAutoStandbyActive.value
                 ) {
                     updateNotification()
                 }
+            }
+        }
+
+        serviceScope.launch {
+            AppGroupStore.groups.collect {
+                reconcileRuntimeState()
+            }
+        }
+
+        serviceScope.launch {
+            ForegroundAppMonitor.foregroundPackage.collect { fgPkg ->
+                val shakePausedPkg = ControllerStateController.shakePausedPackage.value
+                if (shakePausedPkg != null && fgPkg != shakePausedPkg) {
+                    ControllerStateController.setShakePausedPackage(null)
+                    Logger.log("AutoApp", "Keluar dari $shakePausedPkg -> jeda goyang dihapus.")
+                }
+                reconcileRuntimeState()
+            }
+        }
+
+        serviceScope.launch {
+            PointerServiceController.isServiceRunning.collect {
+                updateShakeDetectorRegistration()
+            }
+        }
+
+        serviceScope.launch {
+            GeneralAppSettings.shakeToStopEnabled.collect {
+                updateShakeDetectorRegistration()
             }
         }
     }
@@ -256,15 +474,17 @@ class ControllerService : Service() {
         when (intent?.action) {
             ACTION_SET_CONTROLLER_ON -> handleTurnOn()
             ACTION_SET_CONTROLLER_OFF -> handleTurnOff()
-            ACTION_ENTER_EDIT_MODE -> handleEnterEditMode()
+            ACTION_ENTER_EDIT_MODE -> handleEnterEditMode(intent)
             ACTION_EXIT_EDIT_MODE -> handleExitEditMode()
             ACTION_REATTACH_OVERLAYS -> overlayManager.reattachOverlaysToFront()
             ACTION_TOGGLE_HIDDEN -> handleToggleHidden()
+            ACTION_TOGGLE_AUTO_PAUSE -> handleToggleAutoPause()
+            ACTION_SYNC_AUTO_STATE -> reconcileRuntimeState()
             else -> {
                 if (ControllerStateController.isEditMode.value) {
-                    handleEnterEditMode()
+                    handleEnterEditMode(intent)
                 } else {
-                    handleTurnOn()
+                    reconcileRuntimeState()
                 }
             }
         }
@@ -279,13 +499,22 @@ class ControllerService : Service() {
     override fun onDestroy() {
         isServiceDestroyed = true
         activeInstance = null
+        unregisterShakeDetector()
         try {
             displayManager?.unregisterDisplayListener(displayListener)
         } catch (_: Throwable) {}
+        try {
+            Shizuku.removeBinderReceivedListener(shizukuBinderListener)
+            Shizuku.removeRequestPermissionResultListener(shizukuPermListener)
+        } catch (_: Throwable) {}
+        ForegroundAppMonitor.setMonitoringEnabled(applicationContext, false)
         dispatcher.setEditModeSuspended(false)
         dispatcher.deactivateController()
         overlayManager.hideAll()
         ControllerStateController.setEditMode(false)
+        ControllerStateController.setManualControllerOn(false)
+        ControllerStateController.setActiveAutoGroupId(null)
+        ControllerStateController.setAutoStandbyActive(false)
         ControllerStateController.setControllerOn(false)
         serviceScope.cancel()
         Logger.log("Controller", "ControllerService dihentikan; semua tombol controller dilepas & keyboard UHID ditutup.")
@@ -294,27 +523,37 @@ class ControllerService : Service() {
 
     private fun handleTurnOn() {
         ControllerStateController.setEditMode(false)
+        ControllerStateController.setManualControllerOn(true)
         ControllerStateController.setControllerHidden(false)
         ControllerStateController.setLatchedButtonIds(emptySet())
-        ControllerStateController.setControllerOn(true)
-        dispatcher.setEditModeSuspended(false)
-        dispatcher.activateController()
-        overlayManager.show(editMode = false)
-        updateNotification()
-        Logger.log("Controller", "Controller ON (mode main)")
+        reconcileRuntimeState()
+        Logger.log(
+            "Controller",
+            "Controller manual ON (${ControllerConfigStore.activeLayoutDisplayName.value})"
+        )
     }
 
     private fun handleTurnOff() {
-        overlayManager.resetAllJoysticksVisuals()
-        dispatcher.setEditModeSuspended(false)
-        dispatcher.deactivateController()
         ControllerStateController.setEditMode(false)
+        ControllerStateController.setManualControllerOn(false)
         ControllerStateController.setControllerHidden(false)
         ControllerStateController.setLatchedButtonIds(emptySet())
-        ControllerStateController.setControllerOn(false)
-        overlayManager.hideAll()
-        Logger.log("Controller", "Controller OFF")
-        stopSelf()
+        Logger.log("Controller", "Controller manual OFF")
+        reconcileRuntimeState()
+    }
+
+    private fun handleToggleAutoPause() {
+        val nextPaused = !ControllerStateController.isAutoPaused.value
+        ControllerStateController.setAutoPaused(nextPaused)
+        if (!nextPaused) {
+            ControllerStateController.setShakePausedPackage(null)
+        }
+        Logger.log(
+            "AutoApp",
+            if (nextPaused) "Controller otomatis dijeda oleh pengguna."
+            else "Controller otomatis dilanjutkan oleh pengguna."
+        )
+        reconcileRuntimeState()
     }
 
     private fun handleToggleHidden() {
@@ -328,15 +567,32 @@ class ControllerService : Service() {
         )
     }
 
-    private fun handleEnterEditMode() {
-        // Lepaskan input controller yang sedang ditahan, tetapi pertahankan pointer & kunci sentuh tetap berjalan
+    private fun handleEnterEditMode(intent: Intent? = null) {
         overlayManager.resetAllJoysticksVisuals()
         dispatcher.releaseControllerOnlyInputs()
+
+        val targetGroupId = intent?.getStringExtra(EXTRA_EDIT_GROUP_ID)
+        val targetOrientation = intent?.getStringExtra(EXTRA_EDIT_ORIENTATION_KEY)
+            ?: ControllerConfigStore.DEFAULT_ORIENTATION_KEY
+        if (!targetGroupId.isNullOrBlank()) {
+            ControllerConfigStore.switchActiveLayout(applicationContext, targetGroupId, targetOrientation)
+        } else if (!ControllerStateController.isControllerOn.value) {
+            ControllerConfigStore.switchActiveLayout(
+                applicationContext,
+                ControllerConfigStore.DEFAULT_LAYOUT_GROUP_ID,
+                ControllerConfigStore.DEFAULT_ORIENTATION_KEY
+            )
+        }
+
         ControllerStateController.setEditMode(true)
         ControllerStateController.setInputModeLabel("Mode Edit")
         overlayManager.show(editMode = true)
+        updateShakeDetectorRegistration()
         updateNotification()
-        Logger.log("Controller", "Masuk mode edit controller (pointer & kunci sentuh tetap aktif)")
+        Logger.log(
+            "Controller",
+            "Masuk mode edit controller [${ControllerConfigStore.activeLayoutDisplayName.value}] (pointer & kunci sentuh tetap aktif)"
+        )
     }
 
     private fun handleExitEditMode() {
@@ -344,18 +600,246 @@ class ControllerService : Service() {
         dispatcher.releaseControllerOnlyInputs()
         dispatcher.setEditModeSuspended(false)
         ControllerStateController.setEditMode(false)
-        if (ControllerStateController.isControllerOn.value) {
+        Logger.log("Controller", "Keluar mode edit controller.")
+        reconcileRuntimeState()
+    }
+
+    private fun handleSafetyStopFromShake() {
+        val currentAutoPkg = ForegroundAppMonitor.foregroundPackage.value
+        val wasAutoShowing = ControllerStateController.activeAutoGroupId.value != null
+        val matchedGroupOnScreen = if (!currentAutoPkg.isNullOrBlank()) {
+            AppGroupStore.findEnabledGroupForPackage(currentAutoPkg)
+        } else {
+            null
+        }
+
+        overlayManager.resetAllJoysticksVisuals()
+        dispatcher.releaseControllerOnlyInputs()
+        ControllerStateController.setEditMode(false)
+        ControllerStateController.setManualControllerOn(false)
+        ControllerStateController.setControllerHidden(false)
+        ControllerStateController.setLatchedButtonIds(emptySet())
+
+        if ((wasAutoShowing || matchedGroupOnScreen != null) && !currentAutoPkg.isNullOrBlank()) {
+            ControllerStateController.setShakePausedPackage(currentAutoPkg)
+            Logger.log(
+                "Shake",
+                "Controller dimatikan via goyang HP; otomatis dijeda untuk $currentAutoPkg sampai keluar lalu masuk lagi."
+            )
+        } else {
+            Logger.log("Shake", "Controller dimatikan via goyang HP; semua tombol & tuas dilepas.")
+        }
+
+        reconcileRuntimeState()
+    }
+
+    private fun reconcileRuntimeState() {
+        if (isServiceDestroyed) return
+
+        val groups = AppGroupStore.ensureLoaded(applicationContext)
+        val hasStandbyGroup = AppGroupStore.hasStandbyEligibleGroup(groups)
+        ForegroundAppMonitor.setMonitoringEnabled(applicationContext, hasStandbyGroup)
+        ControllerStateController.setAutoStandbyActive(hasStandbyGroup)
+
+        if (ControllerStateController.isEditMode.value) {
+            updateShakeDetectorRegistration()
+            updateNotification()
+            return
+        }
+
+        val manualOn = ControllerStateController.isManualControllerOn.value
+        val isAutoPaused = ControllerStateController.isAutoPaused.value
+        val fgPkg = ForegroundAppMonitor.foregroundPackage.value
+        val shakePausedPkg = ControllerStateController.shakePausedPackage.value
+
+        val matchedAutoGroup = if (hasStandbyGroup &&
+            !isAutoPaused &&
+            !fgPkg.isNullOrBlank() &&
+            fgPkg != shakePausedPkg
+        ) {
+            AppGroupStore.findEnabledGroupForPackage(fgPkg)
+        } else {
+            null
+        }
+
+        if (matchedAutoGroup != null || manualOn) {
+            val targetGroupId = matchedAutoGroup?.id ?: ControllerConfigStore.DEFAULT_LAYOUT_GROUP_ID
+            val targetOrientation = ControllerConfigStore.DEFAULT_ORIENTATION_KEY
+            val wasShown = ControllerStateController.isControllerOn.value
+            val prevAutoGroupId = ControllerStateController.activeAutoGroupId.value
+            val layoutChanged =
+                ControllerConfigStore.activeLayoutGroupId.value != targetGroupId ||
+                    ControllerConfigStore.activeLayoutOrientationKey.value != targetOrientation
+
+            if (wasShown && layoutChanged) {
+                overlayManager.resetAllJoysticksVisuals()
+                dispatcher.releaseControllerOnlyInputs()
+                ControllerStateController.setControllerHidden(false)
+                ControllerStateController.setLatchedButtonIds(emptySet())
+            }
+
+            if (!wasShown || layoutChanged) {
+                ControllerConfigStore.switchActiveLayout(
+                    applicationContext,
+                    targetGroupId,
+                    targetOrientation
+                )
+            }
+
+            ControllerStateController.setActiveAutoGroupId(matchedAutoGroup?.id)
+            ControllerStateController.setControllerOn(true)
+            dispatcher.setEditModeSuspended(false)
             dispatcher.activateController()
             dispatcher.refreshInputModeLabel()
-            overlayManager.show(editMode = false)
+
+            if (!wasShown || layoutChanged) {
+                overlayManager.show(editMode = false)
+            }
+
+            if (matchedAutoGroup != null && (!wasShown || prevAutoGroupId != matchedAutoGroup.id)) {
+                Logger.log(
+                    "AutoApp",
+                    "Kelompok cocok '${matchedAutoGroup.name}' ($fgPkg) -> controller tampil"
+                )
+            } else if (matchedAutoGroup == null && prevAutoGroupId != null) {
+                Logger.log(
+                    "AutoApp",
+                    "Keluar dari kelompok aktif -> tata letak bawaan (Controller manual ON)"
+                )
+            }
+
+            updateShakeDetectorRegistration()
             updateNotification()
-            Logger.log("Controller", "Keluar mode edit -> kembali ke mode main")
-        } else {
-            dispatcher.deactivateController()
-            overlayManager.hideAll()
-            Logger.log("Controller", "Keluar mode edit (controller OFF)")
-            stopSelf()
+            return
         }
+
+        if (hasStandbyGroup) {
+            val wasShown = ControllerStateController.isControllerOn.value
+            if (wasShown) {
+                overlayManager.resetAllJoysticksVisuals()
+                dispatcher.releaseControllerOnlyInputs()
+                ControllerStateController.setControllerHidden(false)
+                ControllerStateController.setLatchedButtonIds(emptySet())
+                ControllerStateController.setControllerOn(false)
+                overlayManager.hideAll()
+                Logger.log(
+                    "AutoApp",
+                    "Keluar dari kelompok aktif -> controller hilang & semua tombol/tuas dilepas"
+                )
+            }
+
+            ControllerStateController.setActiveAutoGroupId(null)
+            if (ControllerConfigStore.activeLayoutGroupId.value != ControllerConfigStore.DEFAULT_LAYOUT_GROUP_ID) {
+                ControllerConfigStore.switchActiveLayout(
+                    applicationContext,
+                    ControllerConfigStore.DEFAULT_LAYOUT_GROUP_ID,
+                    ControllerConfigStore.DEFAULT_ORIENTATION_KEY
+                )
+            }
+
+            if (isAutoPaused) {
+                dispatcher.deactivateController()
+                ControllerStateController.setInputModeLabel("Otomatis dijeda")
+            } else {
+                dispatcher.setEditModeSuspended(false)
+                dispatcher.activateController()
+                dispatcher.refreshInputModeLabel()
+            }
+
+            updateShakeDetectorRegistration()
+            updateNotification()
+            return
+        }
+
+        // Manual OFF dan tidak ada kelompok aktif: hentikan semuanya agar tidak ada yang berjalan di latar
+        val wasRunningBefore = ControllerStateController.isControllerOn.value ||
+            ControllerStateController.isAutoStandbyActive.value ||
+            ControllerStateController.activeAutoGroupId.value != null
+
+        overlayManager.resetAllJoysticksVisuals()
+        dispatcher.setEditModeSuspended(false)
+        dispatcher.deactivateController()
+        overlayManager.hideAll()
+        ControllerStateController.setEditMode(false)
+        ControllerStateController.setControllerHidden(false)
+        ControllerStateController.setLatchedButtonIds(emptySet())
+        ControllerStateController.setActiveAutoGroupId(null)
+        ControllerStateController.setAutoStandbyActive(false)
+        ControllerStateController.setControllerOn(false)
+        ControllerStateController.setAutoPaused(false)
+        ControllerStateController.setShakePausedPackage(null)
+        ForegroundAppMonitor.setMonitoringEnabled(applicationContext, false)
+        ControllerConfigStore.switchActiveLayout(
+            applicationContext,
+            ControllerConfigStore.DEFAULT_LAYOUT_GROUP_ID,
+            ControllerConfigStore.DEFAULT_ORIENTATION_KEY
+        )
+        updateShakeDetectorRegistration()
+        if (wasRunningBefore) {
+            Logger.log("AutoApp", "Tidak ada kelompok aktif & Controller manual OFF -> layanan berhenti.")
+        }
+        stopSelf()
+    }
+
+    private fun updateShakeDetectorRegistration() {
+        val controllerVisible =
+            ControllerStateController.isControllerOn.value || ControllerStateController.isEditMode.value
+        val shouldListen =
+            !isServiceDestroyed &&
+                controllerVisible &&
+                !PointerServiceController.isServiceRunning.value &&
+                GeneralAppSettings.shakeToStopEnabled.value
+
+        if (shouldListen) {
+            hasTriggeredShakeForSession = false
+            registerShakeDetector()
+        } else {
+            unregisterShakeDetector()
+        }
+    }
+
+    private fun registerShakeDetector() {
+        if (isShakeListenerRegistered || isServiceDestroyed) return
+        val sm = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        val accel = sm?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        if (sm == null || accel == null) return
+
+        val thread = HandlerThread("ControllerShakeDetector").apply { start() }
+        val handler = Handler(thread.looper)
+        val registered = sm.registerListener(
+            shakeSensorListener,
+            accel,
+            SensorManager.SENSOR_DELAY_GAME,
+            handler
+        )
+        if (registered) {
+            sensorManager = sm
+            shakeHandlerThread = thread
+            shakeHandler = handler
+            isShakeListenerRegistered = true
+        } else {
+            thread.quitSafely()
+        }
+    }
+
+    private fun unregisterShakeDetector() {
+        shakeEventTimesMs.clear()
+        lastShakePeakTimeMs = 0L
+        if (!isShakeListenerRegistered) {
+            shakeHandlerThread?.quitSafely()
+            shakeHandlerThread = null
+            shakeHandler = null
+            sensorManager = null
+            return
+        }
+        try {
+            sensorManager?.unregisterListener(shakeSensorListener)
+        } catch (_: Throwable) {}
+        shakeHandlerThread?.quitSafely()
+        shakeHandlerThread = null
+        shakeHandler = null
+        sensorManager = null
+        isShakeListenerRegistered = false
     }
 
     private fun updateScreenSize() {
@@ -424,8 +908,27 @@ class ControllerService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val pauseAutoIntent = Intent(this, ControllerService::class.java).apply {
+            action = ACTION_TOGGLE_AUTO_PAUSE
+        }
+        val pauseAutoPending = PendingIntent.getService(
+            this,
+            14,
+            pauseAutoIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
         val isEditing = ControllerStateController.isEditMode.value
         val isHidden = ControllerStateController.isControllerHidden.value
+        val isControllerShown = ControllerStateController.isControllerOn.value
+        val isManualOn = ControllerStateController.isManualControllerOn.value
+        val isAutoStandby = ControllerStateController.isAutoStandbyActive.value
+        val isAutoPaused = ControllerStateController.isAutoPaused.value
+        val activeAutoGroupId = ControllerStateController.activeAutoGroupId.value
+        val shakePausedPkg = ControllerStateController.shakePausedPackage.value
+        val fgPkg = ForegroundAppMonitor.foregroundPackage.value
+        val inputLabel = ControllerStateController.inputModeLabel.value
+        val layoutName = ControllerConfigStore.activeLayoutDisplayName.value
 
         val editActionIntent = Intent(this, ControllerService::class.java).apply {
             action = if (isEditing) ACTION_EXIT_EDIT_MODE else ACTION_ENTER_EDIT_MODE
@@ -447,23 +950,96 @@ class ControllerService : Service() {
             android.R.drawable.ic_menu_edit
         }
 
-        val title = if (isEditing) "Controller: Mode Edit" else "Controller Game Aktif"
-        val text = when {
-            isEditing -> "Geser atau ketuk tombol untuk mengatur tata letak (pointer tetap aktif)"
-            isHidden -> "Controller disembunyikan | Input: ${ControllerStateController.inputModeLabel.value}"
-            else -> "Input: ${ControllerStateController.inputModeLabel.value}"
+        val title: String
+        val text: String
+        when {
+            isEditing -> {
+                title = "Controller: Mode Edit ($layoutName)"
+                text = "Geser atau ketuk tombol untuk mengatur tata letak (pointer tetap aktif)"
+            }
+            isControllerShown && activeAutoGroupId != null -> {
+                title = getString(R.string.controller_auto_notification_title_with_layout, layoutName)
+                text = if (isHidden) {
+                    "Controller disembunyikan | Aplikasi: ${fgPkg ?: "-"}"
+                } else {
+                    "Aplikasi: ${fgPkg ?: "-"} | Input: $inputLabel"
+                }
+            }
+            isControllerShown -> {
+                title = "Controller Game Aktif ($layoutName)"
+                text = if (isHidden) {
+                    "Controller disembunyikan | Input: $inputLabel"
+                } else {
+                    "Input: $inputLabel"
+                }
+            }
+            isAutoStandby && isAutoPaused -> {
+                title = getString(R.string.controller_auto_paused_notification_title)
+                text = getString(R.string.controller_auto_paused_notification_text)
+            }
+            isAutoStandby -> {
+                title = getString(R.string.controller_auto_notification_title)
+                text = when {
+                    shakePausedPkg != null ->
+                        "Dijeda goyang untuk $shakePausedPkg | $inputLabel"
+                    !KeyboardAccessibilityService.isConnected.value ->
+                        "Siaga (cadangan Shizuku 1 dtk) | $inputLabel"
+                    else ->
+                        "Siaga di latar (UHID siap) | $inputLabel"
+                }
+            }
+            else -> {
+                title = "Controller Game Aktif ($layoutName)"
+                text = "Input: $inputLabel"
+            }
         }
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(title)
             .setContentText(text)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentIntent(openPending)
-            .addAction(editActionIcon, editActionLabel, editActionPending)
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Matikan", offPending)
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
-            .build()
+
+        if (isEditing) {
+            builder.addAction(editActionIcon, editActionLabel, editActionPending)
+            if (isManualOn) {
+                builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, "Matikan", offPending)
+            }
+        } else if (isControllerShown) {
+            builder.addAction(editActionIcon, editActionLabel, editActionPending)
+            if (isAutoStandby) {
+                val pauseLabel = getString(
+                    if (isAutoPaused) R.string.controller_auto_resume_action
+                    else R.string.controller_auto_pause_action
+                )
+                val pauseIcon = if (isAutoPaused) {
+                    android.R.drawable.ic_media_play
+                } else {
+                    android.R.drawable.ic_media_pause
+                }
+                builder.addAction(pauseIcon, pauseLabel, pauseAutoPending)
+            }
+            if (isManualOn) {
+                builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, "Matikan", offPending)
+            }
+        } else if (isAutoStandby) {
+            val pauseLabel = getString(
+                if (isAutoPaused) R.string.controller_auto_resume_action
+                else R.string.controller_auto_pause_action
+            )
+            val pauseIcon = if (isAutoPaused) {
+                android.R.drawable.ic_media_play
+            } else {
+                android.R.drawable.ic_media_pause
+            }
+            builder.addAction(pauseIcon, pauseLabel, pauseAutoPending)
+        } else {
+            builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, "Matikan", offPending)
+        }
+
+        return builder.build()
     }
 
     private fun updateNotification() {

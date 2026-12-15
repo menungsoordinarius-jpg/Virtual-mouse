@@ -17,6 +17,21 @@ object ControllerStateController {
     private val _isControllerOn = MutableStateFlow(false)
     val isControllerOn: StateFlow<Boolean> = _isControllerOn.asStateFlow()
 
+    private val _isManualControllerOn = MutableStateFlow(false)
+    val isManualControllerOn: StateFlow<Boolean> = _isManualControllerOn.asStateFlow()
+
+    private val _isAutoStandbyActive = MutableStateFlow(false)
+    val isAutoStandbyActive: StateFlow<Boolean> = _isAutoStandbyActive.asStateFlow()
+
+    private val _isAutoPaused = MutableStateFlow(false)
+    val isAutoPaused: StateFlow<Boolean> = _isAutoPaused.asStateFlow()
+
+    private val _activeAutoGroupId = MutableStateFlow<String?>(null)
+    val activeAutoGroupId: StateFlow<String?> = _activeAutoGroupId.asStateFlow()
+
+    private val _shakePausedPackage = MutableStateFlow<String?>(null)
+    val shakePausedPackage: StateFlow<String?> = _shakePausedPackage.asStateFlow()
+
     private val _isEditMode = MutableStateFlow(false)
     val isEditMode: StateFlow<Boolean> = _isEditMode.asStateFlow()
 
@@ -62,12 +77,35 @@ object ControllerStateController {
             _latchedButtonIds.value = emptySet()
             _controllerButtonRects.value = emptyList()
             rawControllerTargets = emptyList()
-            if (!_isEditMode.value) {
+            if (!_isEditMode.value && !_isAutoStandbyActive.value) {
                 _inputModeLabel.value = "Mati"
             }
         } else {
             _isControllerHidden.value = false
         }
+    }
+
+    fun setManualControllerOn(on: Boolean) {
+        _isManualControllerOn.value = on
+    }
+
+    fun setAutoStandbyActive(active: Boolean) {
+        _isAutoStandbyActive.value = active
+        if (!active && !_isControllerOn.value && !_isEditMode.value) {
+            _inputModeLabel.value = "Mati"
+        }
+    }
+
+    fun setAutoPaused(paused: Boolean) {
+        _isAutoPaused.value = paused
+    }
+
+    fun setActiveAutoGroupId(groupId: String?) {
+        _activeAutoGroupId.value = groupId
+    }
+
+    fun setShakePausedPackage(packageName: String?) {
+        _shakePausedPackage.value = packageName
     }
 
     fun setEditMode(editing: Boolean) {
@@ -76,7 +114,7 @@ object ControllerStateController {
             _latchedButtonIds.value = emptySet()
         } else {
             controllerEditForwardRects = emptyList()
-            if (!_isControllerOn.value) {
+            if (!_isControllerOn.value && !_isAutoStandbyActive.value) {
                 _inputModeLabel.value = "Mati"
             }
         }
@@ -200,6 +238,10 @@ object ControllerConfigStore {
     private const val KEY_SYSTEM_TOUCH_LOCK_FORWARD_EDGES = "system_touch_lock_forward_edges"
     private const val KEY_SYSTEM_TOUCH_LOCK_EDGE_WIDTH_DP = "system_touch_lock_edge_width_dp"
     private const val KEY_HIDE_FROM_RECORDING = "hide_controller_from_recording"
+    private const val KEY_LAYOUT_DATA_PREFIX = "layout_data_"
+
+    const val DEFAULT_LAYOUT_GROUP_ID = AppGroup.DEFAULT_LAYOUT_GROUP_ID
+    const val DEFAULT_ORIENTATION_KEY = AppGroup.DEFAULT_ORIENTATION_KEY
 
     const val MIN_CAMERA_SENSITIVITY = 0.2f
     const val MAX_CAMERA_SENSITIVITY = 3.0f
@@ -216,6 +258,12 @@ object ControllerConfigStore {
     const val MIN_TOUCH_LOCK_EDGE_WIDTH_DP = 16
     const val MAX_TOUCH_LOCK_EDGE_WIDTH_DP = 80
     const val DEFAULT_TOUCH_LOCK_EDGE_WIDTH_DP = 32
+
+    private data class StoredLayoutPayload(
+        val buttons: List<ControllerButtonConfig>,
+        val joysticks: List<ControllerJoystickConfig>,
+        val buttonScalePercent: Int
+    )
 
     private val _buttons = MutableStateFlow<List<ControllerButtonConfig>>(emptyList())
     val buttons: StateFlow<List<ControllerButtonConfig>> = _buttons.asStateFlow()
@@ -235,6 +283,15 @@ object ControllerConfigStore {
     private val _buttonScalePercent = MutableStateFlow(DEFAULT_BUTTON_SCALE_PERCENT)
     val buttonScalePercent: StateFlow<Int> = _buttonScalePercent.asStateFlow()
 
+    private val _activeLayoutGroupId = MutableStateFlow(DEFAULT_LAYOUT_GROUP_ID)
+    val activeLayoutGroupId: StateFlow<String> = _activeLayoutGroupId.asStateFlow()
+
+    private val _activeLayoutOrientationKey = MutableStateFlow(DEFAULT_ORIENTATION_KEY)
+    val activeLayoutOrientationKey: StateFlow<String> = _activeLayoutOrientationKey.asStateFlow()
+
+    private val _activeLayoutDisplayName = MutableStateFlow("Tata letak bawaan")
+    val activeLayoutDisplayName: StateFlow<String> = _activeLayoutDisplayName.asStateFlow()
+
     private val _systemTouchLockEnabled = MutableStateFlow(false)
     val systemTouchLockEnabled: StateFlow<Boolean> = _systemTouchLockEnabled.asStateFlow()
 
@@ -253,11 +310,67 @@ object ControllerConfigStore {
     @Volatile
     private var isInitialized = false
 
-    @Synchronized
-    fun ensureLoaded(context: Context): List<ControllerButtonConfig> {
-        if (isInitialized) return _buttons.value
+    private fun layoutStorageKey(groupId: String, orientationKey: String): String {
+        val safeGroup = groupId.ifBlank { DEFAULT_LAYOUT_GROUP_ID }
+        val safeOrientation = orientationKey.ifBlank { DEFAULT_ORIENTATION_KEY }
+        return "$KEY_LAYOUT_DATA_PREFIX${safeGroup}__$safeOrientation"
+    }
+
+    private fun saveLayoutPayload(
+        context: Context,
+        groupId: String,
+        orientationKey: String,
+        payload: StoredLayoutPayload
+    ) {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val loaded = if (prefs.contains(KEY_LAYOUT_JSON)) {
+        val obj = org.json.JSONObject().apply {
+            put("groupId", groupId)
+            put("orientationKey", orientationKey)
+            put("buttons", org.json.JSONArray(ControllerKeyCatalog.encodeListToJson(payload.buttons)))
+            put("joysticks", org.json.JSONArray(ControllerKeyCatalog.encodeJoystickListToJson(payload.joysticks)))
+            put("buttonScalePercent", normalizeButtonScalePercent(payload.buttonScalePercent))
+        }
+        val editor = prefs.edit()
+        editor.putString(layoutStorageKey(groupId, orientationKey), obj.toString())
+        if (groupId == DEFAULT_LAYOUT_GROUP_ID && orientationKey == DEFAULT_ORIENTATION_KEY) {
+            editor.putString(KEY_LAYOUT_JSON, ControllerKeyCatalog.encodeListToJson(payload.buttons))
+            editor.putString(KEY_JOYSTICKS_JSON, ControllerKeyCatalog.encodeJoystickListToJson(payload.joysticks))
+            editor.putInt(KEY_BUTTON_SCALE_PERCENT, normalizeButtonScalePercent(payload.buttonScalePercent))
+        }
+        editor.apply()
+    }
+
+    private fun readLayoutPayloadOrNull(
+        context: Context,
+        groupId: String,
+        orientationKey: String
+    ): StoredLayoutPayload? {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString(layoutStorageKey(groupId, orientationKey), null) ?: return null
+        return try {
+            val obj = org.json.JSONObject(raw)
+            val buttonsJson = obj.optJSONArray("buttons")?.toString() ?: "[]"
+            val joysticksJson = obj.optJSONArray("joysticks")?.toString() ?: "[]"
+            val scale = normalizeButtonScalePercent(
+                obj.optInt("buttonScalePercent", DEFAULT_BUTTON_SCALE_PERCENT)
+            )
+            StoredLayoutPayload(
+                buttons = ControllerKeyCatalog.decodeListFromJson(buttonsJson),
+                joysticks = ControllerKeyCatalog.decodeJoystickListFromJson(joysticksJson),
+                buttonScalePercent = scale
+            )
+        } catch (t: Throwable) {
+            Logger.log("Controller", "Gagal membaca tata letak ($groupId/$orientationKey): ${t.message}")
+            null
+        }
+    }
+
+    private fun loadOrMigrateDefaultPayload(context: Context): StoredLayoutPayload {
+        readLayoutPayloadOrNull(context, DEFAULT_LAYOUT_GROUP_ID, DEFAULT_ORIENTATION_KEY)?.let {
+            return it
+        }
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val buttons = if (prefs.contains(KEY_LAYOUT_JSON)) {
             val raw = prefs.getString(KEY_LAYOUT_JSON, "[]") ?: "[]"
             try {
                 ControllerKeyCatalog.decodeListFromJson(raw)
@@ -266,11 +379,9 @@ object ControllerConfigStore {
                 defaultStarterButtons()
             }
         } else {
-            defaultStarterButtons().also { defaults ->
-                saveInternal(context, defaults)
-            }
+            defaultStarterButtons()
         }
-        val loadedJoysticks = if (prefs.contains(KEY_JOYSTICKS_JSON)) {
+        val joysticks = if (prefs.contains(KEY_JOYSTICKS_JSON)) {
             val rawJoy = prefs.getString(KEY_JOYSTICKS_JSON, "[]") ?: "[]"
             try {
                 ControllerKeyCatalog.decodeJoystickListFromJson(rawJoy)
@@ -280,6 +391,31 @@ object ControllerConfigStore {
             }
         } else {
             emptyList()
+        }
+        val scale = normalizeButtonScalePercent(
+            prefs.getInt(KEY_BUTTON_SCALE_PERCENT, DEFAULT_BUTTON_SCALE_PERCENT)
+        )
+        return StoredLayoutPayload(buttons, joysticks, scale).also { migrated ->
+            saveLayoutPayload(context, DEFAULT_LAYOUT_GROUP_ID, DEFAULT_ORIENTATION_KEY, migrated)
+        }
+    }
+
+    @Synchronized
+    fun ensureLoaded(context: Context): List<ControllerButtonConfig> {
+        if (isInitialized) return _buttons.value
+        val appCtx = context.applicationContext
+        val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+        val defaultPayload = loadOrMigrateDefaultPayload(appCtx)
+        val activeGroup = _activeLayoutGroupId.value
+        val activeOrientation = _activeLayoutOrientationKey.value
+        val activePayload = if (
+            activeGroup == DEFAULT_LAYOUT_GROUP_ID &&
+            activeOrientation == DEFAULT_ORIENTATION_KEY
+        ) {
+            defaultPayload
+        } else {
+            readLayoutPayloadOrNull(appCtx, activeGroup, activeOrientation) ?: defaultPayload
         }
 
         val storedSensitivity = prefs.getFloat(KEY_CAMERA_SENSITIVITY, DEFAULT_CAMERA_SENSITIVITY)
@@ -294,8 +430,7 @@ object ControllerConfigStore {
         val storedWaitMs = prefs.getInt(KEY_UHID_DOUBLE_TAP_WAIT_MS, DEFAULT_UHID_DOUBLE_TAP_WAIT_MS)
         _uhidDoubleTapWaitMs.value = normalizeDoubleTapWaitMs(storedWaitMs)
 
-        val storedButtonScale = prefs.getInt(KEY_BUTTON_SCALE_PERCENT, DEFAULT_BUTTON_SCALE_PERCENT)
-        _buttonScalePercent.value = normalizeButtonScalePercent(storedButtonScale)
+        _buttonScalePercent.value = activePayload.buttonScalePercent
 
         _systemTouchLockEnabled.value = prefs.getBoolean(KEY_SYSTEM_TOUCH_LOCK_ENABLED, false)
         _systemTouchLockForwardKeyboard.value = prefs.getBoolean(KEY_SYSTEM_TOUCH_LOCK_FORWARD_KEYBOARD, true)
@@ -304,16 +439,111 @@ object ControllerConfigStore {
         _systemTouchLockEdgeWidthDp.value = normalizeTouchLockEdgeWidthDp(storedEdgeWidthDp)
         _hideFromRecording.value = prefs.getBoolean(KEY_HIDE_FROM_RECORDING, true)
 
-        _buttons.value = loaded
-        _joysticks.value = loadedJoysticks
+        _buttons.value = activePayload.buttons
+        _joysticks.value = activePayload.joysticks
+        _activeLayoutDisplayName.value =
+            AppGroupStore.peekGroupName(appCtx, activeGroup) ?: appCtx.getString(R.string.layout_default_name)
         isInitialized = true
-        return loaded
+        return activePayload.buttons
     }
 
     @Synchronized
     fun ensureJoysticksLoaded(context: Context): List<ControllerJoystickConfig> {
         ensureLoaded(context)
         return _joysticks.value
+    }
+
+    @Synchronized
+    fun ensureGroupLayoutExists(
+        context: Context,
+        groupId: String,
+        orientationKey: String = DEFAULT_ORIENTATION_KEY
+    ) {
+        val appCtx = context.applicationContext
+        ensureLoaded(appCtx)
+        if (readLayoutPayloadOrNull(appCtx, groupId, orientationKey) == null) {
+            copyDefaultLayoutToGroup(appCtx, groupId, orientationKey)
+        }
+    }
+
+    @Synchronized
+    fun copyDefaultLayoutToGroup(
+        context: Context,
+        groupId: String,
+        orientationKey: String = DEFAULT_ORIENTATION_KEY
+    ) {
+        val appCtx = context.applicationContext
+        ensureLoaded(appCtx)
+        val defaultPayload = loadOrMigrateDefaultPayload(appCtx)
+        val cloned = StoredLayoutPayload(
+            buttons = defaultPayload.buttons.map { it.copy() },
+            joysticks = defaultPayload.joysticks.map { it.copy() },
+            buttonScalePercent = defaultPayload.buttonScalePercent
+        )
+        saveLayoutPayload(appCtx, groupId, orientationKey, cloned)
+    }
+
+    @Synchronized
+    fun deleteLayoutsForGroup(context: Context, groupId: String) {
+        if (groupId == DEFAULT_LAYOUT_GROUP_ID) return
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val prefix = "$KEY_LAYOUT_DATA_PREFIX${groupId}__"
+        val matchingKeys = prefs.all.keys.filter { it.startsWith(prefix) }
+        if (matchingKeys.isNotEmpty()) {
+            val editor = prefs.edit()
+            for (k in matchingKeys) {
+                editor.remove(k)
+            }
+            editor.apply()
+        }
+    }
+
+    @Synchronized
+    fun switchActiveLayout(
+        context: Context,
+        groupId: String,
+        orientationKey: String = DEFAULT_ORIENTATION_KEY
+    ) {
+        val appCtx = context.applicationContext
+        ensureLoaded(appCtx)
+        val targetGroup = groupId.ifBlank { DEFAULT_LAYOUT_GROUP_ID }
+        val targetOrientation = orientationKey.ifBlank { DEFAULT_ORIENTATION_KEY }
+        if (targetGroup != DEFAULT_LAYOUT_GROUP_ID) {
+            ensureGroupLayoutExists(appCtx, targetGroup, targetOrientation)
+        }
+        val payload = if (targetGroup == DEFAULT_LAYOUT_GROUP_ID && targetOrientation == DEFAULT_ORIENTATION_KEY) {
+            loadOrMigrateDefaultPayload(appCtx)
+        } else {
+            readLayoutPayloadOrNull(appCtx, targetGroup, targetOrientation)
+                ?: loadOrMigrateDefaultPayload(appCtx)
+        }
+
+        _activeLayoutGroupId.value = targetGroup
+        _activeLayoutOrientationKey.value = targetOrientation
+        _activeLayoutDisplayName.value =
+            AppGroupStore.peekGroupName(appCtx, targetGroup) ?: appCtx.getString(R.string.layout_default_name)
+        _buttons.value = payload.buttons
+        _joysticks.value = payload.joysticks
+        _buttonScalePercent.value = payload.buttonScalePercent
+    }
+
+    fun refreshActiveLayoutDisplayName(context: Context) {
+        val appCtx = context.applicationContext
+        val groupId = _activeLayoutGroupId.value
+        _activeLayoutDisplayName.value =
+            AppGroupStore.peekGroupName(appCtx, groupId) ?: appCtx.getString(R.string.layout_default_name)
+    }
+
+    fun getLayoutSummary(
+        context: Context,
+        groupId: String,
+        orientationKey: String = DEFAULT_ORIENTATION_KEY
+    ): Pair<Int, Int> {
+        val appCtx = context.applicationContext
+        ensureLoaded(appCtx)
+        val payload = readLayoutPayloadOrNull(appCtx, groupId, orientationKey)
+            ?: loadOrMigrateDefaultPayload(appCtx)
+        return Pair(payload.buttons.size, payload.joysticks.size)
     }
 
     fun setCameraSensitivity(context: Context, sensitivity: Float) {
@@ -340,11 +570,13 @@ object ControllerConfigStore {
         prefs.edit().putInt(KEY_UHID_DOUBLE_TAP_WAIT_MS, normalized).apply()
     }
 
+    @Synchronized
     fun setButtonScalePercent(context: Context, scalePercent: Int) {
+        val appCtx = context.applicationContext
+        ensureLoaded(appCtx)
         val normalized = normalizeButtonScalePercent(scalePercent)
         _buttonScalePercent.value = normalized
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putInt(KEY_BUTTON_SCALE_PERCENT, normalized).apply()
+        saveCurrentLayoutState(appCtx)
     }
 
     fun setSystemTouchLockEnabled(context: Context, enabled: Boolean) {
@@ -474,12 +706,12 @@ object ControllerConfigStore {
 
     private fun commit(context: Context, updated: List<ControllerButtonConfig>) {
         _buttons.value = updated
-        saveInternal(context, updated)
+        saveCurrentLayoutState(context)
     }
 
     private fun saveInternal(context: Context, list: List<ControllerButtonConfig>) {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putString(KEY_LAYOUT_JSON, ControllerKeyCatalog.encodeListToJson(list)).apply()
+        _buttons.value = list
+        saveCurrentLayoutState(context)
     }
 
     @Synchronized
@@ -526,12 +758,18 @@ object ControllerConfigStore {
 
     private fun commitJoysticks(context: Context, updated: List<ControllerJoystickConfig>) {
         _joysticks.value = updated
-        saveJoysticksInternal(context, updated)
+        saveCurrentLayoutState(context)
     }
 
-    private fun saveJoysticksInternal(context: Context, list: List<ControllerJoystickConfig>) {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putString(KEY_JOYSTICKS_JSON, ControllerKeyCatalog.encodeJoystickListToJson(list)).apply()
+    private fun saveCurrentLayoutState(context: Context) {
+        val groupId = _activeLayoutGroupId.value
+        val orientationKey = _activeLayoutOrientationKey.value
+        val payload = StoredLayoutPayload(
+            buttons = _buttons.value,
+            joysticks = _joysticks.value,
+            buttonScalePercent = _buttonScalePercent.value
+        )
+        saveLayoutPayload(context, groupId, orientationKey, payload)
     }
 
     private fun defaultEditButtonConfig(): ControllerButtonConfig {

@@ -44,8 +44,10 @@ class KeyboardAccessibilityService : AccessibilityService() {
             serviceInfo = info
 
             KeyboardDetector.setConnected(true)
+            ForegroundAppMonitor.onAccessibilityConnectedStateChanged(applicationContext, true)
             BackendSelector.evaluate()
             checkKeyboardWindows()
+            refreshCurrentForegroundApp()
         } catch (t: Throwable) {
             Logger.log("KeyboardDetector", "Gagal inisialisasi onServiceConnected: ${t.message}")
         }
@@ -54,9 +56,12 @@ class KeyboardAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
         when (event.eventType) {
-            AccessibilityEvent.TYPE_WINDOWS_CHANGED,
+            AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
+                checkKeyboardWindows()
+            }
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
                 checkKeyboardWindows()
+                handleForegroundWindowEvent(event)
             }
         }
     }
@@ -70,6 +75,7 @@ class KeyboardAccessibilityService : AccessibilityService() {
         instance = null
         KeyboardDetector.setConnected(false)
         KeyboardDetector.updateKeyboardHeight(0)
+        ForegroundAppMonitor.onAccessibilityConnectedStateChanged(applicationContext, false)
         BackendSelector.evaluate()
         return super.onUnbind(intent)
     }
@@ -80,7 +86,52 @@ class KeyboardAccessibilityService : AccessibilityService() {
         instance = null
         KeyboardDetector.setConnected(false)
         KeyboardDetector.updateKeyboardHeight(0)
+        ForegroundAppMonitor.onAccessibilityConnectedStateChanged(applicationContext, false)
         BackendSelector.evaluate()
+    }
+
+    fun refreshCurrentForegroundApp() {
+        try {
+            val windowList = windows ?: return
+            val focusedAppWin = windowList.firstOrNull {
+                it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isFocused
+            } ?: windowList.firstOrNull {
+                it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isActive
+            } ?: windowList.firstOrNull {
+                it.type == AccessibilityWindowInfo.TYPE_APPLICATION
+            }
+            val pkg = focusedAppWin?.root?.packageName?.toString()
+            if (!pkg.isNullOrBlank()) {
+                ForegroundAppMonitor.onAccessibilityWindowEvent(
+                    context = applicationContext,
+                    rawPackageName = pkg,
+                    isTransientWindowType = false
+                )
+            }
+        } catch (_: Throwable) {}
+    }
+
+    private fun handleForegroundWindowEvent(event: AccessibilityEvent) {
+        val rawPkg = event.packageName?.toString()
+        var isTransientWindowType = false
+        try {
+            val eventWindowId = event.windowId
+            if (eventWindowId != -1) {
+                val matchedWindow = windows?.firstOrNull { it.id == eventWindowId }
+                if (matchedWindow != null) {
+                    val t = matchedWindow.type
+                    isTransientWindowType =
+                        t == AccessibilityWindowInfo.TYPE_INPUT_METHOD ||
+                        t == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY
+                }
+            }
+        } catch (_: Throwable) {}
+
+        ForegroundAppMonitor.onAccessibilityWindowEvent(
+            context = applicationContext,
+            rawPackageName = rawPkg,
+            isTransientWindowType = isTransientWindowType
+        )
     }
 
     private fun getRealScreenDimensions(): Pair<Int, Int> {

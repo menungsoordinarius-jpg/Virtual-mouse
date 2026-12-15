@@ -125,6 +125,7 @@ class MainActivity : AppCompatActivity() {
         NormalModeSettings.ensureLoaded(this)
         AppMouseSettings.ensureLoaded(this)
         ControllerConfigStore.ensureLoaded(this)
+        AppGroupStore.ensureLoaded(this)
 
         setupShizukuListeners()
         setupPointerServiceControls()
@@ -153,8 +154,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        ControllerService.syncAutoController(this)
         updateShizukuStatus()
         updateAccessibilityStatus()
+        updateControllerUi()
         updateModeSelection(PointerModeController.appMode.value)
         updateNormalShowCursorSwitch(NormalModeSettings.showCursor.value)
         updateAppMouseAppearanceUi()
@@ -325,6 +328,11 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        binding.rowApplications.setOnClickListener {
+            Logger.log("UI", "Menu Applications dibuka")
+            startActivity(Intent(this, ApplicationsActivity::class.java))
+        }
+
         binding.rowDeveloperTools.setOnClickListener {
             Logger.log("UI", "Alat pengembang dibuka")
             startActivity(Intent(this, DeveloperToolsActivity::class.java))
@@ -437,7 +445,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.btnToggleController.setOnClickListener {
-            if (ControllerStateController.isControllerOn.value) {
+            if (ControllerStateController.isManualControllerOn.value) {
                 ControllerService.turnControllerOff(this)
             } else {
                 startControllerAction(PendingStartTarget.CONTROLLER_ON)
@@ -502,6 +510,19 @@ class MainActivity : AppCompatActivity() {
         binding.btnWarningRestoreEditButton.setOnClickListener {
             if (ControllerConfigStore.restoreEditButton(this)) {
                 Toast.makeText(this, "Tombol Edit dipulihkan", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        binding.btnControllerOpenAccessibility.setOnClickListener {
+            try {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                Logger.log("Main", "Membuka Pengaturan Aksesibilitas dari kartu Controller.")
+            } catch (e: Exception) {
+                Toast.makeText(
+                    this,
+                    "Gagal membuka pengaturan aksesibilitas: ${e.message}",
+                    Toast.LENGTH_SHORT
+                ).show()
             }
         }
 
@@ -757,6 +778,31 @@ class MainActivity : AppCompatActivity() {
         }
 
         lifecycleScope.launch {
+            ControllerStateController.isManualControllerOn.collect {
+                updateControllerUi()
+            }
+        }
+
+        lifecycleScope.launch {
+            ControllerStateController.isAutoStandbyActive.collect {
+                updateControllerUi()
+                updateModeWarnings()
+            }
+        }
+
+        lifecycleScope.launch {
+            ControllerStateController.isAutoPaused.collect {
+                updateControllerUi()
+            }
+        }
+
+        lifecycleScope.launch {
+            ControllerStateController.activeAutoGroupId.collect {
+                updateControllerUi()
+            }
+        }
+
+        lifecycleScope.launch {
             ControllerStateController.isEditMode.collect {
                 updateControllerUi()
                 updateModeWarnings()
@@ -796,6 +842,22 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             ControllerConfigStore.buttons.collect {
                 updateControllerUi()
+            }
+        }
+
+        lifecycleScope.launch {
+            ControllerConfigStore.activeLayoutDisplayName.collect { layoutName ->
+                binding.tvControllerActiveLayout.text = layoutName
+            }
+        }
+
+        lifecycleScope.launch {
+            AppGroupStore.groups.collect { groups ->
+                val appCount = groups.sumOf { it.packageNames.size }
+                binding.tvApplicationsSubtitle.text =
+                    "${groups.size} kelompok • $appCount aplikasi terpilih"
+                updateControllerUi()
+                updateModeWarnings()
             }
         }
 
@@ -901,35 +963,55 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateControllerUi() {
-        val isOn = ControllerStateController.isControllerOn.value
+        val isManualOn = ControllerStateController.isManualControllerOn.value
+        val isShown = ControllerStateController.isControllerOn.value
         val isEdit = ControllerStateController.isEditMode.value
+        val isAutoStandby = ControllerStateController.isAutoStandbyActive.value ||
+            AppGroupStore.hasStandbyEligibleGroup()
+        val isAutoPaused = ControllerStateController.isAutoPaused.value
         val statusLabel = ControllerStateController.inputModeLabel.value
 
         binding.btnToggleController.text = getString(
-            if (isOn) R.string.action_controller_off else R.string.action_controller_on
+            if (isManualOn) R.string.action_controller_off else R.string.action_controller_on
         )
         binding.btnEditController.text = getString(
             if (isEdit) R.string.action_controller_edit_done else R.string.action_controller_edit
         )
 
-        val missingEdit = isOn && !ControllerConfigStore.hasEditButton(ControllerConfigStore.buttons.value)
+        val missingEdit = isShown && !ControllerConfigStore.hasEditButton(ControllerConfigStore.buttons.value)
         binding.layoutControllerNoEditWarning.visibility = if (missingEdit) View.VISIBLE else View.GONE
 
-        binding.tvControllerStatus.text = statusLabel
         when {
             isEdit -> {
+                binding.tvControllerStatus.text = statusLabel
                 binding.tvControllerStatus.setBackgroundResource(R.drawable.bg_status_badge_warn)
                 binding.tvControllerStatus.setTextColor(
                     ContextCompat.getColor(this, R.color.oneui_chip_warn_text)
                 )
             }
-            isOn -> {
+            isShown -> {
+                binding.tvControllerStatus.text = statusLabel
+                binding.tvControllerStatus.setBackgroundResource(R.drawable.bg_status_badge_green)
+                binding.tvControllerStatus.setTextColor(
+                    ContextCompat.getColor(this, R.color.oneui_chip_green_text)
+                )
+            }
+            isAutoStandby && isAutoPaused -> {
+                binding.tvControllerStatus.text = getString(R.string.controller_status_auto_paused)
+                binding.tvControllerStatus.setBackgroundResource(R.drawable.bg_status_badge_warn)
+                binding.tvControllerStatus.setTextColor(
+                    ContextCompat.getColor(this, R.color.oneui_chip_warn_text)
+                )
+            }
+            isAutoStandby -> {
+                binding.tvControllerStatus.text = getString(R.string.controller_status_standby)
                 binding.tvControllerStatus.setBackgroundResource(R.drawable.bg_status_badge_green)
                 binding.tvControllerStatus.setTextColor(
                     ContextCompat.getColor(this, R.color.oneui_chip_green_text)
                 )
             }
             else -> {
+                binding.tvControllerStatus.text = getString(R.string.status_controller_off)
                 binding.tvControllerStatus.setBackgroundResource(R.drawable.bg_status_badge_red)
                 binding.tvControllerStatus.setTextColor(
                     ContextCompat.getColor(this, R.color.oneui_chip_red_text)
@@ -1008,6 +1090,9 @@ class MainActivity : AppCompatActivity() {
         val shizukuReady = PointerModeController.isShizukuReady()
         val pointerRunning = PointerServiceController.isServiceRunning.value
         val uhidReady = ControllerStateController.isUhidHardwareReady.value
+        val hasStandbyGroup = AppGroupStore.hasStandbyEligibleGroup() ||
+            ControllerStateController.isAutoStandbyActive.value
+        val isAccessibilityActive = isAccessibilityServiceEnabled()
 
         binding.tvSystemMouseCardWarning.visibility =
             if (appMode == PointerAppMode.SYSTEM_MOUSE && !uhidReady) View.VISIBLE else View.GONE
@@ -1022,6 +1107,9 @@ class MainActivity : AppCompatActivity() {
 
         binding.tvAppMouseShizukuWarning.visibility =
             if (!shizukuReady) View.VISIBLE else View.GONE
+
+        binding.layoutControllerAutoAccessibilityWarning.visibility =
+            if (hasStandbyGroup && !isAccessibilityActive) View.VISIBLE else View.GONE
     }
 
     private fun updateNormalShowCursorSwitch(enabled: Boolean) {
@@ -1199,6 +1287,7 @@ class MainActivity : AppCompatActivity() {
             binding.tvAccessibilityStatus.setTextColor(ContextCompat.getColor(this, R.color.oneui_chip_red_text))
         }
         BackendSelector.evaluate()
+        updateModeWarnings()
     }
 
     private fun isAccessibilityServiceEnabled(): Boolean {

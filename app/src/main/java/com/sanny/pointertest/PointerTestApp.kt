@@ -13,6 +13,7 @@ class PointerTestApp : Application() {
         NormalModeSettings.ensureLoaded(this)
         AppMouseSettings.ensureLoaded(this)
         ControllerConfigStore.ensureLoaded(this)
+        AppGroupStore.ensureLoaded(this)
         GeneralAppSettings.ensureLoaded(this)
         GeneralAppSettings.applyTheme()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -24,5 +25,6 @@ class PointerTestApp : Application() {
             }
         }
         BackendSelector.init(this)
+        ControllerService.syncAutoController(this)
     }
 }

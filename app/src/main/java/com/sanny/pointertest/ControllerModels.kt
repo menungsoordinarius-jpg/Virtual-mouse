@@ -418,3 +418,78 @@ object ControllerKeyCatalog {
         return result
     }
 }
+
+data class AppGroup(
+    val id: String,
+    val name: String,
+    val isBuiltIn: Boolean = false,
+    val enabled: Boolean = true,
+    val packageNames: List<String> = emptyList()
+) {
+    fun toJson(): JSONObject {
+        val pkgArr = JSONArray()
+        for (pkg in packageNames) {
+            pkgArr.put(pkg)
+        }
+        return JSONObject().apply {
+            put("id", id)
+            put("name", name)
+            put("isBuiltIn", isBuiltIn)
+            put("enabled", enabled)
+            put("packageNames", pkgArr)
+        }
+    }
+
+    companion object {
+        const val GROUP_ID_GAME = "group_game"
+        const val GROUP_ID_OTHER = "group_other"
+        const val DEFAULT_LAYOUT_GROUP_ID = "default_layout"
+        const val DEFAULT_ORIENTATION_KEY = "global"
+    }
+}
+
+object AppGroupJsonCodec {
+    fun encodeListToJson(groups: List<AppGroup>): String {
+        val arr = JSONArray()
+        for (group in groups) {
+            arr.put(group.toJson())
+        }
+        return arr.toString()
+    }
+
+    fun decodeListFromJson(rawJson: String): List<AppGroup> {
+        val arr = JSONArray(rawJson)
+        val result = ArrayList<AppGroup>(arr.length())
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val id = obj.optString("id").ifBlank { continue }
+            val name = obj.optString("name").trim().ifBlank { continue }
+            val isBuiltIn = obj.optBoolean(
+                "isBuiltIn",
+                id == AppGroup.GROUP_ID_GAME || id == AppGroup.GROUP_ID_OTHER
+            )
+            val enabled = obj.optBoolean("enabled", true)
+            val pkgArr = obj.optJSONArray("packageNames")
+            val pkgs = ArrayList<String>()
+            if (pkgArr != null) {
+                for (j in 0 until pkgArr.length()) {
+                    val pkg = pkgArr.optString(j).trim()
+                    if (pkg.isNotEmpty() && pkg !in pkgs) {
+                        pkgs.add(pkg)
+                    }
+                }
+            }
+            result.add(
+                AppGroup(
+                    id = id,
+                    name = name,
+                    isBuiltIn = isBuiltIn,
+                    enabled = enabled,
+                    packageNames = pkgs
+                )
+            )
+        }
+        return result
+    }
+}
+

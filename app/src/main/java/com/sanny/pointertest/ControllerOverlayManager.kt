@@ -41,6 +41,7 @@ class ControllerOverlayManager(
     private var toolbarLp: WindowManager.LayoutParams? = null
     private var toolbarWm: WindowManager? = null
     private var toolbarSelectionUpdater: ((Boolean, Boolean) -> Unit)? = null
+    private var toolbarLayoutLabelUpdater: ((String) -> Unit)? = null
 
     private var configPanelView: View? = null
     private var configPanelWm: WindowManager? = null
@@ -214,6 +215,10 @@ class ControllerOverlayManager(
         for ((id, attached) in attachedButtons) {
             attached.view.setLeverLatched(!isEditMode && (id in latchedIds))
         }
+    }
+
+    fun onActiveLayoutDisplayNameChanged(label: String) {
+        toolbarLayoutLabelUpdater?.invoke(label)
     }
 
     private fun resolveTarget(): Pair<WindowManager?, Int> {
@@ -713,6 +718,7 @@ class ControllerOverlayManager(
 
     private fun attachToolbarIfNeeded() {
         if (toolbarView != null) {
+            toolbarLayoutLabelUpdater?.invoke(ControllerConfigStore.activeLayoutDisplayName.value)
             updateToolbarSelectionUi()
             publishInteractionRects()
             return
@@ -720,8 +726,9 @@ class ControllerOverlayManager(
         val (targetWm, layoutFlag) = resolveTarget()
         val wm = targetWm ?: return
 
-        val (view, selectionUpdater) = ControllerEditorPanelView.createToolbarView(
+        val toolbarHandle = ControllerEditorPanelView.createToolbarView(
             baseContext = context,
+            initialLayoutLabel = ControllerConfigStore.activeLayoutDisplayName.value,
             onAddClicked = {
                 openAddElementChooser()
             },
@@ -776,6 +783,8 @@ class ControllerOverlayManager(
                 publishInteractionRects()
             }
         )
+        val view = toolbarHandle.view
+        val selectionUpdater = toolbarHandle.updateSelection
 
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -797,6 +806,7 @@ class ControllerOverlayManager(
             toolbarLp = lp
             toolbarWm = wm
             toolbarSelectionUpdater = selectionUpdater
+            toolbarLayoutLabelUpdater = toolbarHandle.updateLayoutLabel
             updateToolbarSelectionUi()
             attachEditForwardLayoutWatcher(view)
             recordHideHelper.protectNewWindow(view)
@@ -1103,6 +1113,7 @@ class ControllerOverlayManager(
         toolbarLp = null
         toolbarWm = null
         toolbarSelectionUpdater = null
+        toolbarLayoutLabelUpdater = null
         try {
             wm?.removeView(view)
         } catch (_: Throwable) {}
