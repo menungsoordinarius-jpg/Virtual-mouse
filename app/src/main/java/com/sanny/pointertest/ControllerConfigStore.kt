@@ -49,6 +49,9 @@ object ControllerStateController {
     var controllerEditForwardRects: List<Rect> = emptyList()
         private set
 
+    private val _latchedButtonIds = MutableStateFlow<Set<String>>(emptySet())
+    val latchedButtonIds: StateFlow<Set<String>> = _latchedButtonIds.asStateFlow()
+
     private val _inputModeLabel = MutableStateFlow("Mati")
     val inputModeLabel: StateFlow<String> = _inputModeLabel.asStateFlow()
 
@@ -56,6 +59,7 @@ object ControllerStateController {
         _isControllerOn.value = on
         if (!on) {
             _isControllerHidden.value = false
+            _latchedButtonIds.value = emptySet()
             _controllerButtonRects.value = emptyList()
             rawControllerTargets = emptyList()
             if (!_isEditMode.value) {
@@ -68,7 +72,9 @@ object ControllerStateController {
 
     fun setEditMode(editing: Boolean) {
         _isEditMode.value = editing
-        if (!editing) {
+        if (editing) {
+            _latchedButtonIds.value = emptySet()
+        } else {
             controllerEditForwardRects = emptyList()
             if (!_isControllerOn.value) {
                 _inputModeLabel.value = "Mati"
@@ -76,8 +82,15 @@ object ControllerStateController {
         }
     }
 
+    fun setLatchedButtonIds(ids: Set<String>) {
+        _latchedButtonIds.value = ids
+    }
+
     fun setControllerHidden(hidden: Boolean) {
         _isControllerHidden.value = hidden
+        if (hidden) {
+            _latchedButtonIds.value = emptySet()
+        }
     }
 
     fun toggleControllerHidden(): Boolean {

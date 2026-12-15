@@ -209,6 +209,13 @@ class ControllerOverlayManager(
         syncJoysticks(list)
     }
 
+    fun onLatchedButtonsChanged(latchedIds: Set<String>) {
+        if (!isShown) return
+        for ((id, attached) in attachedButtons) {
+            attached.view.setLeverLatched(!isEditMode && (id in latchedIds))
+        }
+    }
+
     private fun resolveTarget(): Pair<WindowManager?, Int> {
         val accService = if (KeyboardAccessibilityService.isConnected.value) {
             KeyboardAccessibilityService.instance
@@ -264,6 +271,7 @@ class ControllerOverlayManager(
         }
 
         val scalePercent = ControllerConfigStore.buttonScalePercent.value
+        val latchedIds = ControllerStateController.latchedButtonIds.value
         for (cfg in visibleList) {
             val baseSize = (cfg.sizeDp * scalePercent) / 100f
             val effectiveSizeDp = if (!isEditMode && isHidden && cfg.actionType == ControllerActionType.HIDE) {
@@ -279,10 +287,11 @@ class ControllerOverlayManager(
             val isSelected = isEditMode &&
                 selectedElementType == SelectedElementType.BUTTON &&
                 (cfg.id == selectedButtonId)
+            val isLatched = !isEditMode && (cfg.id in latchedIds)
 
             val existing = attachedButtons[cfg.id]
             if (existing != null && existing.wm === wm && existing.lp.type == layoutFlag) {
-                existing.view.updateConfig(cfg, isEditMode, isSelected, scalePercent, isHidden)
+                existing.view.updateConfig(cfg, isEditMode, isSelected, scalePercent, isHidden, isLatched)
                 if (existing.lp.width != sizePx ||
                     existing.lp.height != sizePx ||
                     existing.lp.x != targetX ||
@@ -580,8 +589,9 @@ class ControllerOverlayManager(
         isSelected: Boolean,
         scalePercent: Int
     ): ControllerButtonView {
+        val isLatched = !isEditMode && (cfg.id in ControllerStateController.latchedButtonIds.value)
         return ControllerButtonView(context, cfg).apply {
-            updateConfig(cfg, isEditMode, isSelected, scalePercent, isHidden)
+            updateConfig(cfg, isEditMode, isSelected, scalePercent, isHidden, isLatched)
             onPlayPress = { pressedConfig ->
                 dispatcher.onButtonPressed(pressedConfig)
             }

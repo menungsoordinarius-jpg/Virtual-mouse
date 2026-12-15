@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.os.Looper
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.InputDevice
@@ -32,6 +33,9 @@ class ControllerButtonView(
         private set
 
     var isControllerHidden: Boolean = false
+        private set
+
+    var isLeverLatched: Boolean = false
         private set
 
     var onPlayPress: ((ControllerButtonConfig) -> Unit)? = null
@@ -79,13 +83,15 @@ class ControllerButtonView(
         editMode: Boolean,
         selected: Boolean,
         newScalePercent: Int = scalePercent,
-        controllerHidden: Boolean = isControllerHidden
+        controllerHidden: Boolean = isControllerHidden,
+        leverLatched: Boolean = isLeverLatched
     ) {
         val idChanged = config.id != newConfig.id
         config = newConfig
         isEditMode = editMode
         isSelectedInEdit = selected
         isControllerHidden = controllerHidden
+        isLeverLatched = if (editMode || !newConfig.isLeverModeEnabled()) false else leverLatched
         scalePercent = newScalePercent.coerceIn(
             ControllerConfigStore.MIN_BUTTON_SCALE_PERCENT,
             ControllerConfigStore.MAX_BUTTON_SCALE_PERCENT
@@ -93,6 +99,7 @@ class ControllerButtonView(
         if (idChanged || editMode) {
             externalPressed = false
             isPlayPressed = false
+            isLeverLatched = false
         }
         applyVisualState()
     }
@@ -108,10 +115,36 @@ class ControllerButtonView(
         }
     }
 
+    fun setLeverLatched(latched: Boolean) {
+        val target = !isEditMode && config.isLeverModeEnabled() && latched
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            if (isLeverLatched != target) {
+                isLeverLatched = target
+                applyVisualState()
+            }
+        } else {
+            post {
+                val postTarget = !isEditMode && config.isLeverModeEnabled() && latched
+                if (isLeverLatched != postTarget) {
+                    isLeverLatched = postTarget
+                    applyVisualState()
+                }
+            }
+        }
+    }
+
     fun forceReleaseVisual() {
         externalPressed = false
+        var changed = false
         if (isPlayPressed) {
             isPlayPressed = false
+            changed = true
+        }
+        if (isLeverLatched) {
+            isLeverLatched = false
+            changed = true
+        }
+        if (changed) {
             applyVisualState()
         }
     }
@@ -166,6 +199,7 @@ class ControllerButtonView(
             }
             val strokePx = ((if (isSelectedInEdit) 2.5f else 1.5f) * density).toInt().coerceAtLeast(2)
             bgDrawable.setStroke(strokePx, strokeColor)
+            labelView.setTextColor(Color.WHITE)
             labelView.alpha = 1f
             alpha = 1f
         } else if (dimmedHide) {
@@ -181,8 +215,26 @@ class ControllerButtonView(
                 Color.argb(95, 255, 255, 255)
             }
             bgDrawable.setStroke((1f * density).toInt().coerceAtLeast(1), strokeColor)
+            labelView.setTextColor(Color.WHITE)
             labelView.alpha = if (isPlayPressed) 1f else 0.85f
             alpha = if (isPlayPressed) 1f else minOf(userAlpha, 0.42f)
+        } else if (isLeverLatched) {
+            val fillColor = if (isPlayPressed) {
+                Color.argb(245, 253, 224, 71)
+            } else {
+                Color.argb(240, 245, 158, 11)
+            }
+            bgDrawable.setColor(fillColor)
+            val strokeColor = if (isPlayPressed) {
+                Color.WHITE
+            } else {
+                Color.parseColor("#FEF9C3")
+            }
+            val strokePx = (3.5f * density).toInt().coerceAtLeast(3)
+            bgDrawable.setStroke(strokePx, strokeColor)
+            labelView.setTextColor(Color.parseColor("#111827"))
+            labelView.alpha = 1f
+            alpha = 1f
         } else {
             val fillColor = if (isPlayPressed) {
                 Color.argb(220, 62, 145, 255)
@@ -202,6 +254,7 @@ class ControllerButtonView(
                 Color.argb(140, 255, 255, 255)
             }
             bgDrawable.setStroke((1.5f * density).toInt().coerceAtLeast(1), strokeColor)
+            labelView.setTextColor(Color.WHITE)
             labelView.alpha = 1f
             alpha = if (isPlayPressed) 1f else userAlpha
         }

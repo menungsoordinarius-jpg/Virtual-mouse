@@ -104,7 +104,10 @@ data class ControllerButtonConfig(
     val keyCode: Int = KeyEvent.KEYCODE_SPACE,
     val useCtrl: Boolean = false,
     val useShift: Boolean = false,
-    val useAlt: Boolean = false
+    val useAlt: Boolean = false,
+    val allowButtonMode: Boolean = true,
+    val allowLeverMode: Boolean = false,
+    val leverDoubleTapMs: Int = DEFAULT_LEVER_DOUBLE_TAP_MS
 ) {
     companion object {
         const val MIN_SIZE_DP = 40
@@ -115,9 +118,32 @@ data class ControllerButtonConfig(
         const val MIN_ALPHA_PERCENT = 15
         const val MAX_ALPHA_PERCENT = 100
         const val DEFAULT_ALPHA_PERCENT = 75
+
+        const val MIN_LEVER_DOUBLE_TAP_MS = 150
+        const val MAX_LEVER_DOUBLE_TAP_MS = 500
+        const val DEFAULT_LEVER_DOUBLE_TAP_MS = 300
+    }
+
+    fun supportsLeverBehavior(): Boolean {
+        return actionType == ControllerActionType.KEYBOARD ||
+            actionType == ControllerActionType.MOUSE_LEFT ||
+            actionType == ControllerActionType.MOUSE_RIGHT
+    }
+
+    fun isButtonModeEnabled(): Boolean {
+        return !supportsLeverBehavior() || allowButtonMode || !allowLeverMode
+    }
+
+    fun isLeverModeEnabled(): Boolean {
+        return supportsLeverBehavior() && allowLeverMode
     }
 
     fun toJson(): JSONObject {
+        val safeButton = allowButtonMode || !allowLeverMode
+        val safeDoubleTap = leverDoubleTapMs.coerceIn(
+            MIN_LEVER_DOUBLE_TAP_MS,
+            MAX_LEVER_DOUBLE_TAP_MS
+        )
         return JSONObject().apply {
             put("id", id)
             put("label", label)
@@ -130,6 +156,9 @@ data class ControllerButtonConfig(
             put("useCtrl", useCtrl)
             put("useShift", useShift)
             put("useAlt", useAlt)
+            put("allowButtonMode", safeButton)
+            put("allowLeverMode", allowLeverMode)
+            put("leverDoubleTapMs", safeDoubleTap)
         }
     }
 }
@@ -305,6 +334,16 @@ object ControllerKeyCatalog {
                 .coerceIn(ControllerButtonConfig.MIN_SIZE_DP, ControllerButtonConfig.MAX_SIZE_DP)
             val alphaPercent = obj.optInt("alphaPercent", ControllerButtonConfig.DEFAULT_ALPHA_PERCENT)
                 .coerceIn(ControllerButtonConfig.MIN_ALPHA_PERCENT, ControllerButtonConfig.MAX_ALPHA_PERCENT)
+            val rawAllowButton = obj.optBoolean("allowButtonMode", true)
+            val allowLever = obj.optBoolean("allowLeverMode", false)
+            val allowButton = rawAllowButton || !allowLever
+            val leverDoubleTapMs = obj.optInt(
+                "leverDoubleTapMs",
+                ControllerButtonConfig.DEFAULT_LEVER_DOUBLE_TAP_MS
+            ).coerceIn(
+                ControllerButtonConfig.MIN_LEVER_DOUBLE_TAP_MS,
+                ControllerButtonConfig.MAX_LEVER_DOUBLE_TAP_MS
+            )
 
             result.add(
                 ControllerButtonConfig(
@@ -318,7 +357,10 @@ object ControllerKeyCatalog {
                     keyCode = keyCode,
                     useCtrl = useCtrl,
                     useShift = useShift,
-                    useAlt = useAlt
+                    useAlt = useAlt,
+                    allowButtonMode = allowButton,
+                    allowLeverMode = allowLever,
+                    leverDoubleTapMs = leverDoubleTapMs
                 )
             )
         }

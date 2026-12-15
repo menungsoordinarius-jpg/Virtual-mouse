@@ -63,11 +63,26 @@ class ControllerInputDispatcher(private val appContext: Context) {
     private val stateLock = Any()
     private val uhidLifecycleMutex = Mutex()
 
+    private enum class ButtonPressIntent {
+        NORMAL_BUTTON,
+        LEVER_TURN_ON,
+        LEVER_TURN_OFF
+    }
+
+    private data class ActiveButtonPress(
+        val config: ControllerButtonConfig,
+        val downTimeMs: Long,
+        val intent: ButtonPressIntent
+    )
+
     // Status tombol yang sedang ditekan berdasarkan button.id
     private val pressedKeyboardButtons = LinkedHashMap<String, ControllerButtonConfig>()
     private val pressedJoystickKeys = LinkedHashMap<String, Set<Int>>()
     private val pressedMouseButtons = LinkedHashMap<String, Int>()
     private val pressedActionButtons = LinkedHashMap<String, ControllerActionType>()
+    private val activeButtonPresses = LinkedHashMap<String, ActiveButtonPress>()
+    private val latchedLeverButtons = LinkedHashMap<String, ControllerButtonConfig>()
+    private val lastShortTapUpTimeMs = LinkedHashMap<String, Long>()
     private val heldFallbackKeyDownTimes = LinkedHashMap<Int, Long>()
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -899,6 +914,165 @@ class ControllerInputDispatcher(private val appContext: Context) {
     }
 
     fun onButtonPressed(button: ControllerButtonConfig) {
+        if (button.actionType == ControllerActionType.EDIT ||
+            button.actionType == ControllerActionType.HIDE
+        ) {
+            synchronized(stateLock) {
+                if (!isControllerActive || ControllerStateController.isEditMode.value) return
+                pressedActionButtons[button.id] = button.actionType
+            }
+            return
+        }
+
+        val now = SystemClock.uptimeMillis()
+        var shouldActivateCommand = false
+        var latchedIdsSnapshot: Set<String>? = null
+
+        synchronized(stateLock) {
+            if (!isControllerActive || ControllerStateController.isEditMode.value) return
+
+            val buttonEnabled = button.isButtonModeEnabled()
+            val leverEnabled = button.isLeverModeEnabled()
+            val alreadyLatched = latchedLeverButtons.containsKey(button.id)
+
+            val intent = when {
+                !leverEnabled -> {
+                    lastShortTapUpTimeMs.remove(button.id)
+                    ButtonPressIntent.NORMAL_BUTTON
+                }
+                alreadyLatched -> {
+                    lastShortTapUpTimeMs.remove(button.id)
+                    ButtonPressIntent.LEVER_TURN_OFF
+                }
+                !buttonEnabled -> {
+                    lastShortTapUpTimeMs.remove(button.id)
+                    ButtonPressIntent.LEVER_TURN_ON
+                }
+                else -> {
+                    val prevTapUp = lastShortTapUpTimeMs.remove(button.id)
+                    val gapMs = if (prevTapUp != null) (now - prevTapUp) else Long.MAX_VALUE
+                    if (prevTapUp != null && gapMs in 0L..button.leverDoubleTapMs.toLong()) {
+                        ButtonPressIntent.LEVER_TURN_ON
+                    } else {
+                        ButtonPressIntent.NORMAL_BUTTON
+                    }
+                }
+            }
+
+            activeButtonPresses[button.id] = ActiveButtonPress(
+                config = button,
+                downTimeMs = now,
+                intent = intent
+            )
+
+            if (intent == ButtonPressIntent.LEVER_TURN_ON) {
+                latchedLeverButtons[button.id] = button
+                latchedIdsSnapshot = latchedLeverButtons.keys.toSet()
+            }
+
+            if (intent != ButtonPressIntent.LEVER_TURN_OFF) {
+                shouldActivateCommand = true
+            }
+        }
+
+        latchedIdsSnapshot?.let { ControllerStateController.setLatchedButtonIds(it) }
+
+        if (shouldActivateCommand) {
+            activateCommandForButton(button)
+        }
+    }
+
+    fun onButtonReleased(buttonId: String, isCancel: Boolean = false) {
+        val now = SystemClock.uptimeMillis()
+        var triggerActionType: ControllerActionType? = null
+        var shouldDeactivateCommand = false
+        var latchedIdsSnapshot: Set<String>? = null
+
+        synchronized(stateLock) {
+            val removedAction = pressedActionButtons.remove(buttonId)
+            if (removedAction != null &&
+                !isCancel &&
+                isControllerActive &&
+                !ControllerStateController.isEditMode.value
+            ) {
+                triggerActionType = removedAction
+            }
+
+            val activePress = activeButtonPresses.remove(buttonId)
+            if (activePress != null) {
+                when (activePress.intent) {
+                    ButtonPressIntent.NORMAL_BUTTON -> {
+                        shouldDeactivateCommand = true
+                        val cfg = activePress.config
+                        if (!isCancel &&
+                            cfg.isButtonModeEnabled() &&
+                            cfg.isLeverModeEnabled() &&
+                            !latchedLeverButtons.containsKey(buttonId)
+                        ) {
+                            val pressDurationMs = (now - activePress.downTimeMs).coerceAtLeast(0L)
+                            val maxFirstTapMs = maxOf(400L, cfg.leverDoubleTapMs.toLong())
+                            if (pressDurationMs <= maxFirstTapMs) {
+                                lastShortTapUpTimeMs[buttonId] = now
+                            } else {
+                                lastShortTapUpTimeMs.remove(buttonId)
+                            }
+                        } else {
+                            lastShortTapUpTimeMs.remove(buttonId)
+                        }
+                    }
+                    ButtonPressIntent.LEVER_TURN_ON -> {
+                        if (isCancel) {
+                            if (latchedLeverButtons.remove(buttonId) != null) {
+                                latchedIdsSnapshot = latchedLeverButtons.keys.toSet()
+                            }
+                            shouldDeactivateCommand = true
+                        } else {
+                            latchedLeverButtons[buttonId] = activePress.config
+                            latchedIdsSnapshot = latchedLeverButtons.keys.toSet()
+                            shouldDeactivateCommand = false
+                        }
+                    }
+                    ButtonPressIntent.LEVER_TURN_OFF -> {
+                        if (latchedLeverButtons.remove(buttonId) != null) {
+                            latchedIdsSnapshot = latchedLeverButtons.keys.toSet()
+                        }
+                        shouldDeactivateCommand = true
+                    }
+                }
+            } else {
+                if (latchedLeverButtons.remove(buttonId) != null) {
+                    latchedIdsSnapshot = latchedLeverButtons.keys.toSet()
+                    shouldDeactivateCommand = true
+                } else if (pressedMouseButtons.containsKey(buttonId) ||
+                    pressedKeyboardButtons.containsKey(buttonId)
+                ) {
+                    shouldDeactivateCommand = true
+                }
+            }
+        }
+
+        latchedIdsSnapshot?.let { ControllerStateController.setLatchedButtonIds(it) }
+
+        if (shouldDeactivateCommand) {
+            deactivateCommandForButton(buttonId)
+        }
+
+        when (triggerActionType) {
+            ControllerActionType.EDIT -> {
+                mainHandler.post {
+                    ControllerService.enterEditMode(appContext)
+                }
+            }
+            ControllerActionType.HIDE -> {
+                mainHandler.post {
+                    ControllerService.toggleControllerHidden(appContext)
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    private fun activateCommandForButton(button: ControllerButtonConfig) {
         when (button.actionType) {
             ControllerActionType.MOUSE_LEFT -> {
                 var shouldPressDown = false
@@ -937,19 +1111,13 @@ class ControllerInputDispatcher(private val appContext: Context) {
             }
 
             ControllerActionType.EDIT,
-            ControllerActionType.HIDE -> {
-                synchronized(stateLock) {
-                    if (!isControllerActive || ControllerStateController.isEditMode.value) return
-                    pressedActionButtons[button.id] = button.actionType
-                }
-            }
+            ControllerActionType.HIDE -> Unit
         }
     }
 
-    fun onButtonReleased(buttonId: String, isCancel: Boolean = false) {
+    private fun deactivateCommandForButton(buttonId: String) {
         var releaseMouseButton: Int? = null
         var hadKeyboard = false
-        var triggerActionType: ControllerActionType? = null
 
         synchronized(stateLock) {
             val removedMouse = pressedMouseButtons.remove(buttonId)
@@ -958,14 +1126,6 @@ class ControllerInputDispatcher(private val appContext: Context) {
             }
             if (pressedKeyboardButtons.remove(buttonId) != null) {
                 hadKeyboard = true
-            }
-            val removedAction = pressedActionButtons.remove(buttonId)
-            if (removedAction != null &&
-                !isCancel &&
-                isControllerActive &&
-                !ControllerStateController.isEditMode.value
-            ) {
-                triggerActionType = removedAction
             }
         }
 
@@ -976,19 +1136,6 @@ class ControllerInputDispatcher(private val appContext: Context) {
             scope.launch(ioDispatcher) {
                 syncPressedKeyboardStateLocked()
             }
-        }
-        when (triggerActionType) {
-            ControllerActionType.EDIT -> {
-                mainHandler.post {
-                    ControllerService.enterEditMode(appContext)
-                }
-            }
-            ControllerActionType.HIDE -> {
-                mainHandler.post {
-                    ControllerService.toggleControllerHidden(appContext)
-                }
-            }
-            else -> Unit
         }
     }
 
@@ -1162,8 +1309,12 @@ class ControllerInputDispatcher(private val appContext: Context) {
             pressedKeyboardButtons.clear()
             pressedJoystickKeys.clear()
             pressedActionButtons.clear()
+            activeButtonPresses.clear()
+            latchedLeverButtons.clear()
+            lastShortTapUpTimeMs.clear()
             controllerMouseButtonsMask = 0
         }
+        ControllerStateController.setLatchedButtonIds(emptySet())
 
         if (!useUhidMouse) {
             for (btn in mouseButtonsToRelease) {
@@ -1218,10 +1369,14 @@ class ControllerInputDispatcher(private val appContext: Context) {
             pressedKeyboardButtons.clear()
             pressedJoystickKeys.clear()
             pressedActionButtons.clear()
+            activeButtonPresses.clear()
+            latchedLeverButtons.clear()
+            lastShortTapUpTimeMs.clear()
             controllerMouseButtonsMask = 0
             touchZoneMouseButtonsMask = 0
             resetMouseMotionStateLocked()
         }
+        ControllerStateController.setLatchedButtonIds(emptySet())
 
         if (!useUhidMouse) {
             for (btn in mouseButtonsToRelease) {
@@ -1736,9 +1891,12 @@ class ControllerInputDispatcher(private val appContext: Context) {
                     resetMouseMotionStateLocked()
                 }
                 ControllerStateController.setUhidMouseActive(false)
+                if (hadAnyUhid) {
+                    releaseControllerOnlyInputs()
+                }
                 if (isControllerActive && hadAnyUhid) {
                     ControllerStateController.setInputModeLabel("Aktif (Inject Cadangan)")
-                    Logger.log("Controller", "Koneksi UHID UserService terputus; beralih ke cadangan injectInputEvent.")
+                    Logger.log("Controller", "Koneksi UHID UserService terputus; semua tuas dilepas & beralih ke cadangan injectInputEvent.")
                 } else if (hadAnyUhid) {
                     Logger.log("Controller", "Koneksi UHID UserService terputus; Mouse UHID dinonaktifkan.")
                 }

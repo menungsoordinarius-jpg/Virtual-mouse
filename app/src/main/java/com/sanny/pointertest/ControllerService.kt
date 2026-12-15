@@ -147,7 +147,17 @@ class ControllerService : Service() {
         }
 
         fun releaseTouchLockOnPointerStop() {
-            ControllerInputHub.getIfCreated()?.releaseTouchLockOnlyOnPointerStop()
+            val hub = ControllerInputHub.getIfCreated()
+            hub?.releaseTouchLockOnlyOnPointerStop()
+            hub?.releaseControllerOnlyInputs()
+            val svc = activeInstance
+            if (svc != null && !svc.isServiceDestroyed) {
+                svc.mainHandler.post {
+                    if (!svc.isServiceDestroyed) {
+                        svc.overlayManager.resetAllJoysticksVisuals()
+                    }
+                }
+            }
         }
     }
 
@@ -218,6 +228,12 @@ class ControllerService : Service() {
         }
 
         serviceScope.launch {
+            ControllerStateController.latchedButtonIds.collect { latchedIds ->
+                overlayManager.onLatchedButtonsChanged(latchedIds)
+            }
+        }
+
+        serviceScope.launch {
             KeyboardAccessibilityService.isConnected.collect {
                 overlayManager.reattachOverlaysToFront()
             }
@@ -279,6 +295,7 @@ class ControllerService : Service() {
     private fun handleTurnOn() {
         ControllerStateController.setEditMode(false)
         ControllerStateController.setControllerHidden(false)
+        ControllerStateController.setLatchedButtonIds(emptySet())
         ControllerStateController.setControllerOn(true)
         dispatcher.setEditModeSuspended(false)
         dispatcher.activateController()
@@ -293,6 +310,7 @@ class ControllerService : Service() {
         dispatcher.deactivateController()
         ControllerStateController.setEditMode(false)
         ControllerStateController.setControllerHidden(false)
+        ControllerStateController.setLatchedButtonIds(emptySet())
         ControllerStateController.setControllerOn(false)
         overlayManager.hideAll()
         Logger.log("Controller", "Controller OFF")

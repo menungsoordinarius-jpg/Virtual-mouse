@@ -323,6 +323,7 @@ object ControllerEditorPanelView {
         val lockHideTypeWhileHidden =
             isControllerHidden && initialConfig.actionType == ControllerActionType.HIDE
         var deleteStateUpdater: (() -> Unit)? = null
+        var behaviorStateUpdater: (() -> Unit)? = null
 
         fun refreshTypeHighlight() {
             for ((t, b) in typeButtons) {
@@ -355,6 +356,7 @@ object ControllerEditorPanelView {
                 }
             }
             deleteStateUpdater?.invoke()
+            behaviorStateUpdater?.invoke()
         }
 
         val typesRow1 = listOf(
@@ -902,6 +904,171 @@ object ControllerEditorPanelView {
             })
         }
         root.addView(seekAlpha)
+
+        // Perilaku tombol: Tombol & Tuas (lever) tepat di bawah ukuran dan transparansi
+        val behaviorSection = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(10), 0, 0)
+        }
+        behaviorSection.addView(
+            View(ctx).apply {
+                setBackgroundColor(Color.parseColor("#2AFFFFFF"))
+            },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1).coerceAtLeast(1)).apply {
+                bottomMargin = dp(8)
+            }
+        )
+        behaviorSection.addView(
+            TextView(ctx).apply {
+                text = "Perilaku tombol"
+                setTextColor(Color.parseColor("#B0B0B5"))
+                textSize = 12f
+                paint.isFakeBoldText = true
+                setPadding(0, 0, 0, dp(4))
+            }
+        )
+
+        var isSyncingBehavior = false
+        val cbBehaviorButton = CheckBox(ctx).apply {
+            text = "Tombol"
+            setTextColor(Color.WHITE)
+            textSize = 13f
+            isChecked = working.allowButtonMode || !working.allowLeverMode
+        }
+        val tvBehaviorButtonDesc = TextView(ctx).apply {
+            text = "Tekan dan lepas (aktif selama jari menempel), seperti sekarang."
+            setTextColor(Color.parseColor("#B0B0B5"))
+            textSize = 11f
+            setPadding(dp(32), 0, 0, dp(4))
+        }
+        val cbBehaviorLever = CheckBox(ctx).apply {
+            text = "Tuas (lever)"
+            setTextColor(Color.WHITE)
+            textSize = 13f
+            isChecked = working.allowLeverMode
+        }
+        val tvBehaviorLeverDesc = TextView(ctx).apply {
+            text = "Ketuk lalu angkat jari, perintah tetap dikirim (tertahan). Ketuk lagi untuk mematikan."
+            setTextColor(Color.parseColor("#B0B0B5"))
+            textSize = 11f
+            setPadding(dp(32), 0, 0, dp(4))
+        }
+        val tvBehaviorMinWarning = TextView(ctx).apply {
+            text = "Minimal satu pilihan (Tombol atau Tuas) harus tercentang."
+            setTextColor(Color.parseColor("#FBBF24"))
+            textSize = 11f
+            setPadding(0, dp(2), 0, dp(2))
+            visibility = View.GONE
+        }
+
+        val doubleTapSection = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(6), 0, dp(2))
+        }
+        val tvDoubleTapWait = TextView(ctx).apply {
+            text = "Jeda ketuk dua kali cepat: ${working.leverDoubleTapMs} ms"
+            setTextColor(Color.WHITE)
+            textSize = 12f
+            setPadding(0, 0, 0, dp(2))
+        }
+        val seekDoubleTapWait = SeekBar(ctx).apply {
+            val minMs = ControllerButtonConfig.MIN_LEVER_DOUBLE_TAP_MS
+            val maxMs = ControllerButtonConfig.MAX_LEVER_DOUBLE_TAP_MS
+            max = (maxMs - minMs) / 10
+            progress = ((working.leverDoubleTapMs - minMs) / 10).coerceIn(0, max)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, prog: Int, fromUser: Boolean) {
+                    if (!fromUser || isBinding || isSyncingBehavior) return
+                    val newMs = (minMs + prog * 10).coerceIn(minMs, maxMs)
+                    tvDoubleTapWait.text = "Jeda ketuk dua kali cepat: $newMs ms"
+                    working = working.copy(leverDoubleTapMs = newMs)
+                    onConfigChanged(working)
+                }
+
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+        val tvDoubleTapHint = TextView(ctx).apply {
+            text = "150–500 ms. Ketukan biasa = tombol; ketuk 2x cepat = tuas menyala; ketukan berikutnya mematikan tuas."
+            setTextColor(Color.parseColor("#9CC2FF"))
+            textSize = 11f
+            setPadding(0, dp(2), 0, 0)
+        }
+        doubleTapSection.addView(tvDoubleTapWait)
+        doubleTapSection.addView(seekDoubleTapWait)
+        doubleTapSection.addView(tvDoubleTapHint)
+
+        val tvBehaviorSummary = TextView(ctx).apply {
+            setTextColor(Color.parseColor("#9CC2FF"))
+            textSize = 11f
+            setPadding(0, dp(4), 0, 0)
+        }
+
+        fun refreshBehaviorUi() {
+            val supported = working.supportsLeverBehavior()
+            behaviorSection.visibility = if (supported) View.VISIBLE else View.GONE
+            if (!supported) return
+
+            val btnChecked = cbBehaviorButton.isChecked
+            val leverChecked = cbBehaviorLever.isChecked
+            val bothChecked = btnChecked && leverChecked
+            doubleTapSection.visibility = if (bothChecked) View.VISIBLE else View.GONE
+            tvBehaviorSummary.visibility = if (bothChecked) View.GONE else View.VISIBLE
+            tvBehaviorSummary.text = when {
+                !btnChecked && leverChecked ->
+                    "Hanya Tuas: setiap ketukan membalik status nyala/mati."
+                else ->
+                    "Hanya Tombol: aktif selama jari menempel."
+            }
+        }
+
+        cbBehaviorButton.setOnCheckedChangeListener { _, checked ->
+            if (isBinding || isSyncingBehavior) return@setOnCheckedChangeListener
+            if (!checked && !cbBehaviorLever.isChecked) {
+                isSyncingBehavior = true
+                cbBehaviorButton.isChecked = true
+                isSyncingBehavior = false
+                tvBehaviorMinWarning.visibility = View.VISIBLE
+                return@setOnCheckedChangeListener
+            }
+            tvBehaviorMinWarning.visibility = View.GONE
+            working = working.copy(
+                allowButtonMode = checked,
+                allowLeverMode = cbBehaviorLever.isChecked
+            )
+            onConfigChanged(working)
+            refreshBehaviorUi()
+        }
+
+        cbBehaviorLever.setOnCheckedChangeListener { _, checked ->
+            if (isBinding || isSyncingBehavior) return@setOnCheckedChangeListener
+            if (!checked && !cbBehaviorButton.isChecked) {
+                isSyncingBehavior = true
+                cbBehaviorLever.isChecked = true
+                isSyncingBehavior = false
+                tvBehaviorMinWarning.visibility = View.VISIBLE
+                return@setOnCheckedChangeListener
+            }
+            tvBehaviorMinWarning.visibility = View.GONE
+            working = working.copy(
+                allowButtonMode = cbBehaviorButton.isChecked,
+                allowLeverMode = checked
+            )
+            onConfigChanged(working)
+            refreshBehaviorUi()
+        }
+
+        behaviorSection.addView(cbBehaviorButton)
+        behaviorSection.addView(tvBehaviorButtonDesc)
+        behaviorSection.addView(cbBehaviorLever)
+        behaviorSection.addView(tvBehaviorLeverDesc)
+        behaviorSection.addView(tvBehaviorMinWarning)
+        behaviorSection.addView(doubleTapSection)
+        behaviorSection.addView(tvBehaviorSummary)
+        behaviorStateUpdater = ::refreshBehaviorUi
+        refreshBehaviorUi()
+        root.addView(behaviorSection)
 
         // Hapus Tombol di dalam area gulir (Batal & Selesai tetap di footer bawah)
         val tvDeleteLockedNote = TextView(ctx).apply {
