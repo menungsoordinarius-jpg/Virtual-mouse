@@ -238,4 +238,14 @@
     <string name="applications_auto_standby_status">Mode siaga aktif (%d kelompok aktif)</string>
     <string name="applications_auto_paused_status">Controller otomatis dijeda</string>
     <string name="applications_auto_idle_status">Mode siaga nonaktif (tambahkan aplikasi ke kelompok aktif)</string>
+
+    <!-- Diagnostik Perangkat (Shizuku) -->
+    <string name="section_shizuku_diagnostics">Diagnostik perangkat (Shizuku)</string>
+    <string name="shizuku_diag_helper">Jalankan pemeriksaan sistem, /dev/uhid, /dev/input, dan uji penuh /system/bin/hid - lewat Shizuku newProcess.</string>
+    <string name="shizuku_diag_btn_run">Jalankan diagnostik</string>
+    <string name="shizuku_diag_btn_copy">Salin hasil</string>
+    <string name="shizuku_diag_status_idle">Siap</string>
+    <string name="shizuku_diag_status_running">Berjalan</string>
+    <string name="shizuku_diag_status_done">Selesai</string>
+    <string name="shizuku_diag_status_error">Error</string>
 </resources>

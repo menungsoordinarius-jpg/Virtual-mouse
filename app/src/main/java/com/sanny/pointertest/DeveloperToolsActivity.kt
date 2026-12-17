@@ -117,6 +117,7 @@ class DeveloperToolsActivity : AppCompatActivity() {
         setupTestButtons()
         setupTouchGrabTestUi()
         setupRecordHideTestUi()
+        setupShizukuDiagnosticsUi()
         setupOverlayCallback()
     }
 
@@ -661,6 +662,89 @@ class DeveloperToolsActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun setupShizukuDiagnosticsUi() {
+        (binding.tvShizukuDiagResult as? AppCompatTextView)?.isEmojiCompatEnabled = false
+
+        binding.scrollShizukuDiagResult.setOnTouchListener { view, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                    view.parent?.requestDisallowInterceptTouchEvent(true)
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    view.parent?.requestDisallowInterceptTouchEvent(false)
+                }
+            }
+            false
+        }
+
+        binding.btnRunShizukuDiagnostics.setOnClickListener {
+            ShizukuDeviceDiagnosticsRunner.runDiagnostics()
+        }
+
+        binding.btnCopyShizukuDiagnostics.setOnClickListener {
+            val report = ShizukuDeviceDiagnosticsRunner.uiState.value.reportText
+            if (report.isBlank() || !ShizukuDeviceDiagnosticsRunner.uiState.value.hasReport) {
+                Toast.makeText(this, "Belum ada hasil diagnostik untuk disalin", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("PointerTest_Shizuku_Diagnostics", report))
+            Toast.makeText(this, "Hasil diagnostik berhasil disalin!", Toast.LENGTH_SHORT).show()
+            Logger.log("ShizukuDiag", "Hasil diagnostik disalin ke papan klip (${report.length} karakter).")
+        }
+
+        lifecycleScope.launch {
+            ShizukuDeviceDiagnosticsRunner.uiState.collect { state ->
+                renderShizukuDiagnosticsState(state)
+            }
+        }
+    }
+
+    private fun renderShizukuDiagnosticsState(state: ShizukuDiagnosticsUiState) {
+        val isRunning = state.status == ShizukuDiagStatus.RUNNING
+        binding.btnRunShizukuDiagnostics.isEnabled = !isRunning
+        binding.btnRunShizukuDiagnostics.text = if (isRunning) {
+            state.progressText
+        } else {
+            getString(R.string.shizuku_diag_btn_run)
+        }
+        binding.btnCopyShizukuDiagnostics.isEnabled = state.hasReport && state.reportText.isNotBlank()
+
+        when (state.status) {
+            ShizukuDiagStatus.IDLE -> {
+                binding.tvShizukuDiagStatusBadge.text = getString(R.string.shizuku_diag_status_idle)
+                binding.tvShizukuDiagStatusBadge.setBackgroundResource(R.drawable.bg_status_badge_warn)
+                binding.tvShizukuDiagStatusBadge.setTextColor(
+                    ContextCompat.getColor(this, R.color.oneui_chip_warn_text)
+                )
+            }
+            ShizukuDiagStatus.RUNNING -> {
+                binding.tvShizukuDiagStatusBadge.text = getString(R.string.shizuku_diag_status_running)
+                binding.tvShizukuDiagStatusBadge.setBackgroundResource(R.drawable.bg_status_badge_warn)
+                binding.tvShizukuDiagStatusBadge.setTextColor(
+                    ContextCompat.getColor(this, R.color.oneui_chip_warn_text)
+                )
+            }
+            ShizukuDiagStatus.DONE -> {
+                binding.tvShizukuDiagStatusBadge.text = getString(R.string.shizuku_diag_status_done)
+                binding.tvShizukuDiagStatusBadge.setBackgroundResource(R.drawable.bg_status_badge_green)
+                binding.tvShizukuDiagStatusBadge.setTextColor(
+                    ContextCompat.getColor(this, R.color.oneui_chip_green_text)
+                )
+            }
+            ShizukuDiagStatus.ERROR -> {
+                binding.tvShizukuDiagStatusBadge.text = getString(R.string.shizuku_diag_status_error)
+                binding.tvShizukuDiagStatusBadge.setBackgroundResource(R.drawable.bg_status_badge_red)
+                binding.tvShizukuDiagStatusBadge.setTextColor(
+                    ContextCompat.getColor(this, R.color.oneui_chip_red_text)
+                )
+            }
+        }
+
+        binding.tvShizukuDiagResult.text = state.reportText
     }
 
     private fun startCountdown(testName: String, action: suspend () -> Unit) {

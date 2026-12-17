@@ -425,6 +425,117 @@
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 
+            <!-- Label Kelompok: Diagnostik Perangkat (Shizuku) -->
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp"
+                android:paddingBottom="6dp"
+                android:text="@string/section_shizuku_diagnostics"
+                android:textColor="?attr/oneUiTextSecondary"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <!-- Kartu Diagnostik Perangkat (Shizuku) -->
+            <com.google.android.material.card.MaterialCardView
+                style="@style/Widget.PointerTest.OneUiCard"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="12dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:padding="16dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginBottom="10dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="8dp"
+                            android:layout_weight="1"
+                            android:text="@string/shizuku_diag_helper"
+                            android:textColor="?attr/oneUiTextSecondary"
+                            android:textSize="12sp" />
+
+                        <TextView
+                            android:id="@+id/tvShizukuDiagStatusBadge"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:background="@drawable/bg_status_badge_warn"
+                            android:paddingStart="10dp"
+                            android:paddingTop="4dp"
+                            android:paddingEnd="10dp"
+                            android:paddingBottom="4dp"
+                            android:tag="shizuku_diag_status_badge"
+                            android:text="@string/shizuku_diag_status_idle"
+                            android:textColor="@color/oneui_chip_warn_text"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginBottom="10dp"
+                        android:orientation="horizontal">
+
+                        <Button
+                            android:id="@+id/btnRunShizukuDiagnostics"
+                            style="@style/Widget.PointerTest.PillButton"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:minHeight="48dp"
+                            android:tag="run_shizuku_diagnostics_button"
+                            android:text="@string/shizuku_diag_btn_run" />
+
+                        <Button
+                            android:id="@+id/btnCopyShizukuDiagnostics"
+                            style="@style/Widget.PointerTest.SecondaryActionButton"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="8dp"
+                            android:minHeight="48dp"
+                            android:tag="copy_shizuku_diagnostics_button"
+                            android:text="@string/shizuku_diag_btn_copy" />
+                    </LinearLayout>
+
+                    <ScrollView
+                        android:id="@+id/scrollShizukuDiagResult"
+                        android:layout_width="match_parent"
+                        android:layout_height="340dp"
+                        android:background="@drawable/bg_console"
+                        android:descendantFocusability="blocksDescendants"
+                        android:fillViewport="true"
+                        android:nestedScrollingEnabled="false"
+                        android:padding="12dp"
+                        android:scrollbars="vertical">
+
+                        <TextView
+                            android:id="@+id/tvShizukuDiagResult"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:fontFamily="monospace"
+                            android:lineSpacingExtra="3dp"
+                            android:tag="shizuku_diagnostics_result_text"
+                            android:textColor="?attr/oneUiConsoleTextColor"
+                            android:textIsSelectable="true"
+                            android:textSize="11sp"
+                            app:emojiCompatEnabled="false"
+                            tools:text="Tekan Jalankan diagnostik..." />
+                    </ScrollView>
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+
             <!-- Label Kelompok: Tombol Tes Event -->
             <TextView
                 android:layout_width="wrap_content"
