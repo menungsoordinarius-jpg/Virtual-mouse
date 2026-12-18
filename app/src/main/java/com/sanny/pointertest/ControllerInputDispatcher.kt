@@ -59,6 +59,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
         Thread(runnable, "ControllerInputThread").apply { isDaemon = true }
     }
     private val ioDispatcher = inputExecutor.asCoroutineDispatcher()
+    private val lifecycleDispatcher = Dispatchers.IO
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val stateLock = Any()
@@ -334,7 +335,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
                 "Kunci sentuh dilepas oleh $sourceName: alasan=${releaseReason ?: "-"} | pulih=$screenRestored" +
                     if (!errorMessage.isNullOrBlank()) " | err=$errorMessage" else ""
             )
-            scope.launch(ioDispatcher) {
+            scope.launch(lifecycleDispatcher) {
                 if (touchLockActiveInternal) {
                     stopSystemTouchLockOnIo(callRemoteStop = false)
                     updateActiveInputModeLabelLocked()
@@ -380,6 +381,33 @@ class ControllerInputDispatcher(private val appContext: Context) {
             ensureTouchRoutingObserverStarted()
         }
         if (changed || (active && !isSessionSuspendedForEdit && !useUhidMouse && !mouseOpenAttemptedForSession)) {
+            if (active) {
+                Logger.log(
+                    "Controller",
+                    "Mouse Sistem aktif: sinkron koneksi UHID (metode=${ControllerConfigStore.uhidConnectionPreference.value.name}, " +
+                        "shizukuSiap=${PointerModeController.isShizukuReady()}, controllerAktif=$isControllerActive)"
+                )
+            }
+            scheduleLifecycleSync()
+        }
+    }
+
+    fun ensureSystemMouseStarted() {
+        ControllerConfigStore.ensureLoaded(appContext)
+        synchronized(stateLock) {
+            isSystemMouseActive = true
+            if (!useUhidMouse) {
+                mouseOpenAttemptedForSession = false
+                mouseMoveLogCount = 0
+            }
+        }
+        if (!isSessionSuspendedForEdit) {
+            Logger.log(
+                "Controller",
+                "Memastikan Mouse Sistem UHID aktif (metode=${ControllerConfigStore.uhidConnectionPreference.value.name}, " +
+                    "shizukuSiap=${PointerModeController.isShizukuReady()}, controllerAktif=$isControllerActive)"
+            )
+            ensureTouchRoutingObserverStarted()
             scheduleLifecycleSync()
         }
     }
@@ -471,7 +499,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
     }
 
     fun onConnectionPreferenceChanged() {
-        scope.launch(ioDispatcher) {
+        scope.launch(lifecycleDispatcher) {
             uhidLifecycleMutex.withLock {
                 stopSystemTouchLockOnIo(callRemoteStop = true, reason = "connection_mode_changed")
                 fallbackGeteventActiveInternal = false
@@ -487,7 +515,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
     }
 
     private fun scheduleLifecycleSync() {
-        scope.launch(ioDispatcher) {
+        scope.launch(lifecycleDispatcher) {
             syncUhidLifecycleOnIo()
         }
     }
@@ -508,6 +536,24 @@ class ControllerInputDispatcher(private val appContext: Context) {
             }
 
             if (!PointerModeController.isShizukuReady()) {
+                val shizukuPing = try { Shizuku.pingBinder() } catch (_: Throwable) { false }
+                val shizukuPerm = try {
+                    shizukuPing && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+                } catch (_: Throwable) { false }
+                val pref = ControllerConfigStore.uhidConnectionPreference.value
+                Logger.log(
+                    "Controller",
+                    "Sinkron UHID ditunda/dilewati: Shizuku belum siap (ping=$shizukuPing, izin=$shizukuPerm, metode=${pref.name}, mouseSistem=$wantMouse, controller=$wantController)"
+                )
+                if (pref == UhidConnectionPreference.HELPER) {
+                    val reason = if (!shizukuPing) {
+                        "Helper tidak dapat dijalankan: Shizuku belum berjalan."
+                    } else {
+                        "Helper tidak dapat dijalankan: izin Shizuku belum diberikan."
+                    }
+                    Logger.log("Helper", reason)
+                    ControllerStateController.setHelperErrorMessage(reason)
+                }
                 if (useUhid) {
                     useUhid = false
                 }
@@ -600,7 +646,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
                                     "Controller",
                                     "UHID UserService/Helper gagal; mouse virtual aktif lewat cadangan /system/bin/hid (mode kamera relatif)."
                                 )
-                                scope.launch(ioDispatcher) {
+                                scope.launch(lifecycleDispatcher) {
                                     delay(350L)
                                     if (isSystemMouseActive && !isSessionSuspendedForEdit) {
                                         logInputDevicesDiagnostics(null)
@@ -612,6 +658,9 @@ class ControllerInputDispatcher(private val appContext: Context) {
                                     "Controller",
                                     "UHID gagal: UserService/Helper gagal dan cadangan /system/bin/hid gagal."
                                 )
+                                if (ControllerConfigStore.uhidConnectionPreference.value == UhidConnectionPreference.HELPER) {
+                                    logInputDevicesDiagnostics(null)
+                                }
                             }
                         }
                         updateActiveInputModeLabelLocked()
@@ -631,16 +680,21 @@ class ControllerInputDispatcher(private val appContext: Context) {
             var openedAnyNewDevice = false
             var kbdNewlyOpened = false
             var mouseNewlyOpened = false
+            var helperHadDeviceError = false
 
             if (finalWantController && !useUhid && !keyboardOpenAttemptedForSession && bound != null) {
                 keyboardOpenAttemptedForSession = true
                 val kbdOpened = try {
                     bound.openKeyboard()
                 } catch (t: Throwable) {
+                    val trace = UhidCoreEngine.formatShortStackTrace(t)
                     Logger.log(
                         "Controller",
-                        "Tahap 3/4: openKeyboard gagal (${t.javaClass.simpleName}: ${t.message}); keyboard memakai cadangan injectInputEvent."
+                        "Tahap 3/4: openKeyboard gagal ($trace); keyboard memakai cadangan injectInputEvent."
                     )
+                    if (bound.method == UhidActiveMethod.HELPER) {
+                        Logger.log("Helper", "Error openKeyboard: $trace")
+                    }
                     false
                 }
                 val kbdErr = if (!kbdOpened) readLastErrorSafe(bound, "openKeyboard mengembalikan false") else ""
@@ -659,6 +713,11 @@ class ControllerInputDispatcher(private val appContext: Context) {
                             "Controller",
                             "Keyboard UHID gagal dibuka ($kbdErr); keyboard memakai cadangan injectInputEvent."
                         )
+                        if (bound.method == UhidActiveMethod.HELPER) {
+                            helperHadDeviceError = true
+                            Logger.log("Helper", "Gagal buka /dev/uhid atau buat keyboard: $kbdErr")
+                            ControllerStateController.setHelperErrorMessage("Helper gagal membuat keyboard UHID: $kbdErr")
+                        }
                     }
                 } else if (kbdOpened) {
                     bound.closeKeyboard()
@@ -671,10 +730,14 @@ class ControllerInputDispatcher(private val appContext: Context) {
                     try {
                         bound.openMouse()
                     } catch (t: Throwable) {
+                        val trace = UhidCoreEngine.formatShortStackTrace(t)
                         Logger.log(
                             "Controller",
-                            "Tahap 3/4: openMouse gagal (${t.javaClass.simpleName}: ${t.message})."
+                            "Tahap 3/4: openMouse gagal ($trace)."
                         )
+                        if (bound.method == UhidActiveMethod.HELPER) {
+                            Logger.log("Helper", "Error openMouse: $trace")
+                        }
                         false
                     }
                 } else {
@@ -690,6 +753,11 @@ class ControllerInputDispatcher(private val appContext: Context) {
                     "Controller",
                     "Tahap 3/4: buka /dev/uhid mouse (${bound?.let { methodLabel(it.method) } ?: "none"}) -> mouse=$mouseOpened (err=${mouseErr.ifBlank { "none" }}) | $mouseDiag"
                 )
+                if (!mouseOpened && bound?.method == UhidActiveMethod.HELPER) {
+                    helperHadDeviceError = true
+                    Logger.log("Helper", "Gagal buka /dev/uhid atau buat mouse: $mouseErr | $mouseDiag")
+                    ControllerStateController.setHelperErrorMessage("Helper gagal membuat mouse UHID: $mouseErr")
+                }
 
                 if (!isSystemMouseActive || isSessionSuspendedForEdit) {
                     if (mouseOpened && bound != null) {
@@ -745,9 +813,9 @@ class ControllerInputDispatcher(private val appContext: Context) {
 
             updateActiveInputModeLabelLocked()
 
-            if (openedAnyNewDevice && (kbdNewlyOpened || mouseNewlyOpened || useHidShellMouse)) {
-                val diagTransport = if (kbdNewlyOpened || mouseNewlyOpened) bound else null
-                scope.launch(ioDispatcher) {
+            if ((openedAnyNewDevice && (kbdNewlyOpened || mouseNewlyOpened || useHidShellMouse)) || helperHadDeviceError) {
+                val diagTransport = if (kbdNewlyOpened || mouseNewlyOpened || helperHadDeviceError) bound else null
+                scope.launch(lifecycleDispatcher) {
                     delay(350L)
                     if (!isSessionSuspendedForEdit && (isControllerActive || isSystemMouseActive)) {
                         logInputDevicesDiagnostics(diagTransport)
@@ -818,7 +886,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
 
     private fun startTouchRoutingObserver() {
         touchRoutingJob?.cancel()
-        touchRoutingJob = scope.launch(ioDispatcher) {
+        touchRoutingJob = scope.launch(lifecycleDispatcher) {
             combine(
                 ControllerStateController.isUhidMouseActive,
                 PointerModeController.appMode,
@@ -1857,10 +1925,20 @@ class ControllerInputDispatcher(private val appContext: Context) {
 
         val connected: UhidTransport? = when (pref) {
             UhidConnectionPreference.USER_SERVICE -> {
-                bindUserServiceTransportWithTimeout(BIND_TIMEOUT_MANUAL_MS)
+                bindUserServiceTransportWithTimeout(BIND_TIMEOUT_MANUAL_MS)?.also {
+                    ControllerStateController.setHelperErrorMessage(null)
+                }
             }
 
             UhidConnectionPreference.HELPER -> {
+                Logger.log(
+                    "Controller",
+                    "Metode koneksi = HELPER: langsung menjalankan Helper (controller=$isControllerActive, mouseSistem=$isSystemMouseActive)..."
+                )
+                Logger.log(
+                    "Helper",
+                    "Memulai Helper mode (dipilih langsung: controller=$isControllerActive, mouseSistem=$isSystemMouseActive)"
+                )
                 startHelperTransport()
             }
 
@@ -1868,6 +1946,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
                 when (remembered) {
                     UhidActiveMethod.HELPER -> {
                         Logger.log("Controller", "Metode koneksi Otomatis: langsung memakai Helper (tersimpan).")
+                        Logger.log("Helper", "Memulai Helper mode (metode Otomatis tersimpan)...")
                         startHelperTransport() ?: run {
                             Logger.log("Controller", "Helper tersimpan gagal; mencoba UserService (batas 6 detik)...")
                             bindUserServiceTransportWithTimeout(BIND_TIMEOUT_AUTO_MS)?.also {
@@ -1878,8 +1957,11 @@ class ControllerInputDispatcher(private val appContext: Context) {
 
                     UhidActiveMethod.USER_SERVICE -> {
                         Logger.log("Controller", "Metode koneksi Otomatis: mencoba UserService tersimpan (batas 6 detik)...")
-                        bindUserServiceTransportWithTimeout(BIND_TIMEOUT_AUTO_MS) ?: run {
+                        bindUserServiceTransportWithTimeout(BIND_TIMEOUT_AUTO_MS)?.also {
+                            ControllerStateController.setHelperErrorMessage(null)
+                        } ?: run {
                             Logger.log("Controller", "UserService gagal/timeout; beralih ke Helper mode...")
+                            Logger.log("Helper", "Memulai Helper mode (UserService tersimpan gagal/timeout)...")
                             startHelperTransport()?.also {
                                 ControllerConfigStore.setRememberedUhidAutoMethod(appContext, UhidActiveMethod.HELPER)
                             }
@@ -1890,8 +1972,10 @@ class ControllerInputDispatcher(private val appContext: Context) {
                         Logger.log("Controller", "Metode koneksi Otomatis: mencoba UserService (batas 6 detik)...")
                         bindUserServiceTransportWithTimeout(BIND_TIMEOUT_AUTO_MS)?.also {
                             ControllerConfigStore.setRememberedUhidAutoMethod(appContext, UhidActiveMethod.USER_SERVICE)
+                            ControllerStateController.setHelperErrorMessage(null)
                         } ?: run {
                             Logger.log("Controller", "UserService gagal/timeout dalam 6 detik; beralih ke Helper mode...")
+                            Logger.log("Helper", "Memulai Helper mode (UserService Otomatis gagal/timeout)...")
                             startHelperTransport()?.also {
                                 ControllerConfigStore.setRememberedUhidAutoMethod(appContext, UhidActiveMethod.HELPER)
                             }
@@ -1904,6 +1988,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
         uhidTransport = connected
         if (connected != null) {
             ControllerStateController.setActiveUhidMethod(connected.method)
+            ControllerStateController.setHelperErrorMessage(null)
             Logger.log("Controller", "Koneksi UHID: ${methodLabel(connected.method)}")
         } else {
             ControllerStateController.setActiveUhidMethod(UhidActiveMethod.NONE)
@@ -1920,9 +2005,16 @@ class ControllerInputDispatcher(private val appContext: Context) {
             }
         )
         if (!client.start()) {
+            val err = client.lastError.ifBlank { "Helper gagal dijalankan tanpa detail" }
+            Logger.log("Helper", "Helper gagal dimulai: $err")
+            ControllerStateController.setHelperErrorMessage("Helper gagal dijalankan: $err")
             return null
         }
         if ((!isControllerActive && !isSystemMouseActive) || isSessionSuspendedForEdit) {
+            Logger.log(
+                "Helper",
+                "Sesi berakhir sebelum Helper dipakai (controller=$isControllerActive, mouseSistem=$isSystemMouseActive, edit=$isSessionSuspendedForEdit); menutup Helper."
+            )
             client.close(sendShutdown = true)
             return null
         }
@@ -2116,6 +2208,10 @@ class ControllerInputDispatcher(private val appContext: Context) {
         if (hadAnyUhid) {
             releaseControllerOnlyInputs()
         }
+        if (sourceName == "Helper") {
+            Logger.log("Helper", "Helper keluar/terputus: $reason")
+            ControllerStateController.setHelperErrorMessage("Helper keluar/terputus: $reason")
+        }
         if (hadTransport || hadAnyUhid) {
             Logger.log("Controller", "Koneksi UHID $sourceName terputus ($reason)")
         }
@@ -2188,14 +2284,21 @@ class ControllerInputDispatcher(private val appContext: Context) {
 
     private fun logInputDevicesDiagnostics(bound: UhidTransport?) {
         val updatedDiag = bound?.getMouseDebugInfo() ?: hidShellFallback.getStatusSummary()
+        val isHelperContext = bound?.method == UhidActiveMethod.HELPER ||
+            ControllerConfigStore.uhidConnectionPreference.value == UhidConnectionPreference.HELPER
         val ids = try {
             InputDevice.getDeviceIds()
         } catch (t: Throwable) {
-            Logger.log("Controller", "Gagal membaca InputDevice.getDeviceIds(): ${t.message}")
+            val trace = UhidCoreEngine.formatShortStackTrace(t)
+            Logger.log("Controller", "Gagal membaca InputDevice.getDeviceIds(): $trace")
+            if (isHelperContext) {
+                Logger.log("Helper", "Gagal membaca InputDevice.getDeviceIds(): $trace")
+            }
             return
         }
 
         var foundUhidMouse = false
+        var foundUhidKeyboard = false
         val deviceLogs = ArrayList<String>(ids.size)
         for ((idx, id) in ids.withIndex()) {
             val dev = InputDevice.getDevice(id) ?: continue
@@ -2204,6 +2307,12 @@ class ControllerInputDispatcher(private val appContext: Context) {
                 (dev.vendorId == 0x1234 && dev.productId == 0x5679)
             if (isMouseDev && isMouseSource) {
                 foundUhidMouse = true
+            }
+            val isKbdSource = (dev.sources and InputDevice.SOURCE_KEYBOARD) == InputDevice.SOURCE_KEYBOARD
+            val isKbdDev = (dev.name == "PointerTest Controller Keyboard") ||
+                (dev.vendorId == 0x1234 && dev.productId == 0x5678)
+            if (isKbdDev && isKbdSource) {
+                foundUhidKeyboard = true
             }
             val externalFlag = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
                 dev.isExternal.toString()
@@ -2219,8 +2328,16 @@ class ControllerInputDispatcher(private val appContext: Context) {
 
         Logger.log(
             "Controller",
-            "Tahap 4/4: InputDevice check (total=${ids.size}): mouseUhidTerdaftar=${if (foundUhidMouse) "ya" else "TIDAK"} | $updatedDiag"
+            "Tahap 4/4: InputDevice check (total=${ids.size}): mouseUhidTerdaftar=${if (foundUhidMouse) "ya" else "TIDAK"} | " +
+                "keyboardUhidTerdaftar=${if (foundUhidKeyboard) "ya" else "TIDAK"} | $updatedDiag"
         )
+        if (isHelperContext) {
+            Logger.log(
+                "Helper",
+                "Jumlah InputDevice terdaftar: total=${ids.size} | mouseUhidTerdaftar=${if (foundUhidMouse) "ya" else "TIDAK"} | " +
+                    "keyboardUhidTerdaftar=${if (foundUhidKeyboard) "ya" else "TIDAK"} | $updatedDiag"
+            )
+        }
         for (line in deviceLogs) {
             Logger.log("Controller", line)
         }

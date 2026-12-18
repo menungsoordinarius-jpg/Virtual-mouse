@@ -85,6 +85,9 @@ object ControllerStateController {
     private val _activeUhidMethod = MutableStateFlow(UhidActiveMethod.NONE)
     val activeUhidMethod: StateFlow<UhidActiveMethod> = _activeUhidMethod.asStateFlow()
 
+    private val _helperErrorMessage = MutableStateFlow<String?>(null)
+    val helperErrorMessage: StateFlow<String?> = _helperErrorMessage.asStateFlow()
+
     fun setControllerOn(on: Boolean) {
         _isControllerOn.value = on
         if (!on) {
@@ -209,6 +212,10 @@ object ControllerStateController {
 
     fun setActiveUhidMethod(method: UhidActiveMethod) {
         _activeUhidMethod.value = method
+    }
+
+    fun setHelperErrorMessage(message: String?) {
+        _helperErrorMessage.value = message?.takeIf { it.isNotBlank() }
     }
 }
 
@@ -677,7 +684,14 @@ object ControllerConfigStore {
         editor.apply()
         if (prev != pref) {
             Logger.log("Controller", "Metode koneksi UHID diubah ke ${pref.name}")
-            ControllerInputHub.getIfCreated()?.onConnectionPreferenceChanged()
+            if (pref == UhidConnectionPreference.USER_SERVICE) {
+                ControllerStateController.setHelperErrorMessage(null)
+            }
+            if (PointerServiceController.isServiceRunning.value || ControllerStateController.isControllerOn.value) {
+                ControllerInputHub.get(context.applicationContext).onConnectionPreferenceChanged()
+            } else {
+                ControllerInputHub.getIfCreated()?.onConnectionPreferenceChanged()
+            }
         }
     }
 

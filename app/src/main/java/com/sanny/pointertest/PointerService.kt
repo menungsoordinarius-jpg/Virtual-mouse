@@ -959,7 +959,9 @@ class PointerService : Service() {
         if (PointerModeController.appMode.value == PointerAppMode.SYSTEM_MOUSE &&
             PointerServiceController.isServiceRunning.value
         ) {
-            ControllerInputHub.get(applicationContext).retryUhidIfNeeded()
+            val hub = ControllerInputHub.get(applicationContext)
+            hub.ensureSystemMouseStarted()
+            hub.retryUhidIfNeeded()
         }
         mainHandler.post {
             updateCursorBackendReady()
@@ -979,7 +981,9 @@ class PointerService : Service() {
             if (PointerModeController.appMode.value == PointerAppMode.SYSTEM_MOUSE &&
                 PointerServiceController.isServiceRunning.value
             ) {
-                ControllerInputHub.get(applicationContext).retryUhidIfNeeded()
+                val hub = ControllerInputHub.get(applicationContext)
+                hub.ensureSystemMouseStarted()
+                hub.retryUhidIfNeeded()
             }
             mainHandler.post {
                 handleShizukuUnavailableInMouseMode()
@@ -1087,6 +1091,9 @@ class PointerService : Service() {
         PointerServiceController.setRunning(true)
         BasePointerTileService.requestBothTilesUpdate(this)
         Logger.log("Pointer", "PointerService berhasil berjalan sebagai Foreground Service.")
+        if (PointerModeController.appMode.value == PointerAppMode.SYSTEM_MOUSE) {
+            ControllerInputHub.get(applicationContext).ensureSystemMouseStarted()
+        }
         return START_STICKY
     }
 
@@ -3580,6 +3587,11 @@ class PointerService : Service() {
                 updateNotification()
                 updateCursorBackendReady()
                 BasePointerTileService.requestBothTilesUpdate(this@PointerService)
+                if (newAppMode == PointerAppMode.SYSTEM_MOUSE &&
+                    PointerServiceController.isServiceRunning.value
+                ) {
+                    ControllerInputHub.get(applicationContext).ensureSystemMouseStarted()
+                }
             }
         }
     }

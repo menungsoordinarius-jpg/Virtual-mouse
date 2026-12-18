@@ -48,29 +48,33 @@ object UhidHelperMain {
             System.setOut(System.err)
         } catch (_: Throwable) {}
 
-        val nativeLibDir = args.firstOrNull()?.takeIf { it.isNotBlank() }
-        val jniLoaded = TouchGrabNative.ensureLoadedFromNativeLibDir(nativeLibDir)
-        val jniDetail = TouchGrabNative.loadDetail
-
-        coreEngine = UhidCoreEngine {
-            TouchGrabNative.ensureLoadedFromNativeLibDir(nativeLibDir)
-        }
-
-        Runtime.getRuntime().addShutdownHook(Thread {
-            runCatching { coreEngine.destroyAll("shutdown_hook") }
-        })
-
-        lastAppHeartbeatMs = monotonicMs()
-        startWatchdogThread()
-
-        val pid = try {
-            android.os.Process.myPid()
-        } catch (_: Throwable) {
-            -1
-        }
-        writeProtoLine("EVT|READY|$pid|${if (jniLoaded) 1 else 0}|${sanitizeField(jniDetail)}")
-
         try {
+            val nativeLibDir = args.firstOrNull()?.takeIf { it.isNotBlank() }
+            val jniLoaded = TouchGrabNative.ensureLoadedFromNativeLibDir(nativeLibDir)
+            val jniDetail = TouchGrabNative.loadDetail
+
+            coreEngine = UhidCoreEngine {
+                TouchGrabNative.ensureLoadedFromNativeLibDir(nativeLibDir)
+            }
+
+            Runtime.getRuntime().addShutdownHook(Thread {
+                runCatching {
+                    if (::coreEngine.isInitialized) {
+                        coreEngine.destroyAll("shutdown_hook")
+                    }
+                }
+            })
+
+            lastAppHeartbeatMs = monotonicMs()
+            startWatchdogThread()
+
+            val pid = try {
+                android.os.Process.myPid()
+            } catch (_: Throwable) {
+                -1
+            }
+            writeProtoLine("EVT|READY|$pid|${if (jniLoaded) 1 else 0}|${sanitizeField(jniDetail)}")
+
             BufferedReader(InputStreamReader(System.`in`, StandardCharsets.UTF_8)).use { reader ->
                 while (!shuttingDown.get()) {
                     val rawLine = reader.readLine() ?: break
@@ -84,7 +88,12 @@ object UhidHelperMain {
                     handleCommandLine(line)
                 }
             }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            try {
+                t.printStackTrace(System.err)
+                System.err.flush()
+            } catch (_: Throwable) {}
+            writeProtoLine("EVT|ERR|${sanitizeField(UhidCoreEngine.formatShortStackTrace(t))}")
         } finally {
             shutdownAndExit("stdin_closed")
         }
@@ -115,10 +124,15 @@ object UhidHelperMain {
     private fun shutdownAndExit(reason: String) {
         if (!shuttingDown.compareAndSet(false, true)) return
         try {
-            coreEngine.destroyAll(reason)
+            if (::coreEngine.isInitialized) {
+                coreEngine.destroyAll(reason)
+            }
         } catch (_: Throwable) {}
         try {
             protoOut.flush()
+        } catch (_: Throwable) {}
+        try {
+            System.err.flush()
         } catch (_: Throwable) {}
         exitProcess(0)
     }
@@ -139,7 +153,10 @@ object UhidHelperMain {
 
             "OPEN_KBD" -> {
                 val ok = coreEngine.openKeyboard()
-                writeResponse(reqId, ok, if (ok) "OK" else coreEngine.lastErrorMessage)
+                val detail = "uhidOpen=${coreEngine.lastOpenUhidResult}; " +
+                    "createKbd=${coreEngine.lastCreateKeyboardResult}; " +
+                    "err=${coreEngine.lastErrorMessage.ifBlank { "none" }}"
+                writeResponse(reqId, ok, detail)
             }
 
             "KEY" -> {
@@ -159,7 +176,10 @@ object UhidHelperMain {
 
             "OPEN_MOUSE" -> {
                 val ok = coreEngine.openMouse()
-                val info = if (ok) coreEngine.getMouseDebugInfo() else coreEngine.lastErrorMessage
+                val info = "uhidOpen=${coreEngine.lastOpenUhidResult}; " +
+                    "createMouse=${coreEngine.lastCreateMouseResult}; " +
+                    "err=${coreEngine.lastErrorMessage.ifBlank { "none" }}; " +
+                    coreEngine.getMouseDebugInfo()
                 writeResponse(reqId, ok, info)
             }
 
@@ -284,6 +304,7 @@ object UhidHelperMain {
         return synchronized(protoWriteLock) {
             try {
                 protoOut.println(line)
+                protoOut.flush()
                 !protoOut.checkError()
             } catch (_: Throwable) {
                 false

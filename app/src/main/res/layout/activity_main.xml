@@ -410,6 +410,35 @@
                             android:textStyle="bold" />
                     </LinearLayout>
 
+                    <LinearLayout
+                        android:id="@+id/layoutHelperErrorBanner"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginBottom="10dp"
+                        android:background="@drawable/bg_status_badge_red"
+                        android:orientation="vertical"
+                        android:padding="12dp"
+                        android:tag="helper_error_banner"
+                        android:visibility="gone">
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:paddingBottom="4dp"
+                            android:text="@string/helper_error_banner_title"
+                            android:textColor="@color/oneui_chip_red_text"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvHelperErrorReason"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:tag="helper_error_reason"
+                            android:textColor="@color/oneui_chip_red_text"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+
                     <View
                         android:layout_width="match_parent"
                         android:layout_height="1dp"
@@ -1906,6 +1935,18 @@
                             android:textColor="@color/oneui_primary"
                             android:textSize="12sp"
                             android:textStyle="bold"
+                            android:visibility="gone" />
+
+                        <TextView
+                            android:id="@+id/tvConnMethodHelperError"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:background="@drawable/bg_status_badge_red"
+                            android:padding="10dp"
+                            android:tag="uhid_conn_mode_helper_error"
+                            android:textColor="@color/oneui_chip_red_text"
+                            android:textSize="12sp"
                             android:visibility="gone" />
 
                         <TextView

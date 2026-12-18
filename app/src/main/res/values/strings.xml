@@ -111,6 +111,8 @@
     <string name="uhid_method_helper">Helper</string>
     <string name="controller_connection_method_helper">Otomatis: coba UserService (maks 6 dtk), jika gagal pakai Helper dan ingat metode yang berhasil.</string>
     <string name="controller_connection_auto_remembered">Metode otomatis tersimpan: %s</string>
+    <string name="helper_error_banner_title">Helper gagal atau berhenti</string>
+    <string name="helper_error_inline_prefix">Penyebab Helper gagal/keluar: %s</string>
     <string name="controller_helper">Atur tombol melayang (termasuk tombol Edit &amp; Hide), joystick WASD, dan skala tombol controller. Keyboard UHID dan tombol/joystick hanya aktif saat Controller ON; mouse virtual UHID tetap berjalan otomatis di mode Mouse Sistem.</string>
 
     <string name="section_general_settings">Pengaturan Umum</string>

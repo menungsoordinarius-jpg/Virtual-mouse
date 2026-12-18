@@ -171,6 +171,7 @@ class MainActivity : AppCompatActivity() {
             ControllerConfigStore.rememberedUhidAutoMethod.value
         )
         updateUhidConnectionStatusDisplay(ControllerStateController.activeUhidMethod.value)
+        updateHelperErrorUi(ControllerStateController.helperErrorMessage.value)
         updateUhidClickModeUi(ControllerConfigStore.uhidClickMode.value)
         updateUhidDoubleTapWaitUi(ControllerConfigStore.uhidDoubleTapWaitMs.value)
         updateSystemTouchLockSwitch(ControllerConfigStore.systemTouchLockEnabled.value)
@@ -865,6 +866,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         lifecycleScope.launch {
+            ControllerStateController.helperErrorMessage.collect { errMsg ->
+                updateHelperErrorUi(errMsg)
+            }
+        }
+
+        lifecycleScope.launch {
             ControllerConfigStore.uhidConnectionPreference.collect { pref ->
                 updateUhidConnectionMethodUi(
                     pref,
@@ -1028,6 +1035,21 @@ class MainActivity : AppCompatActivity() {
                     ContextCompat.getColor(this, R.color.oneui_chip_red_text)
                 )
             }
+        }
+    }
+
+    private fun updateHelperErrorUi(errorMessage: String?) {
+        val clean = errorMessage?.trim().orEmpty()
+        if (clean.isNotEmpty()) {
+            binding.layoutHelperErrorBanner.visibility = View.VISIBLE
+            binding.tvHelperErrorReason.text = clean
+            binding.tvConnMethodHelperError.visibility = View.VISIBLE
+            binding.tvConnMethodHelperError.text = getString(R.string.helper_error_inline_prefix, clean)
+        } else {
+            binding.layoutHelperErrorBanner.visibility = View.GONE
+            binding.tvHelperErrorReason.text = ""
+            binding.tvConnMethodHelperError.visibility = View.GONE
+            binding.tvConnMethodHelperError.text = ""
         }
     }
 

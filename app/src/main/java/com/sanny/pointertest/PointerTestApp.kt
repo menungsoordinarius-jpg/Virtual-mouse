@@ -8,11 +8,16 @@ class PointerTestApp : Application() {
     override fun onCreate() {
         super.onCreate()
         LogConsoleStore.init()
-        Logger.log("App", "Versi aplikasi: v${BuildConfig.VERSION_NAME} (code=${BuildConfig.VERSION_CODE})")
+        ControllerConfigStore.ensureLoaded(this)
+        Logger.log(
+            "App",
+            "Versi: v${BuildConfig.VERSION_NAME} (code=${BuildConfig.VERSION_CODE}) | " +
+                "metodeDipilih=${ControllerConfigStore.uhidConnectionPreference.value.name} | " +
+                "metodeAktif=${ControllerStateController.activeUhidMethod.value.name}"
+        )
         PointerModeController.ensureLoaded(this)
         NormalModeSettings.ensureLoaded(this)
         AppMouseSettings.ensureLoaded(this)
-        ControllerConfigStore.ensureLoaded(this)
         AppGroupStore.ensureLoaded(this)
         GeneralAppSettings.ensureLoaded(this)
         GeneralAppSettings.applyTheme()

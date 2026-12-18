@@ -4,6 +4,7 @@ import android.content.Context
 import rikka.shizuku.Shizuku
 import java.io.BufferedOutputStream
 import java.io.BufferedReader
+import java.io.File
 import java.io.InputStreamReader
 import java.lang.reflect.InvocationTargetException
 import java.nio.charset.StandardCharsets
@@ -30,6 +31,7 @@ class UhidHelperClient(
     )
 
     companion object {
+        private const val LOG_TAG = "Helper"
         private const val STARTUP_READY_TIMEOUT_MS = 4500L
         private const val COMMAND_TIMEOUT_MS = 2500L
         private const val TOUCH_LOCK_START_TIMEOUT_MS = 4000L
@@ -53,6 +55,12 @@ class UhidHelperClient(
     private var lastStderrLines: String = ""
 
     @Volatile
+    private var firstStdoutLine: String? = null
+
+    @Volatile
+    private var firstStderrLine: String? = null
+
+    @Volatile
     var lastError: String = ""
         private set
 
@@ -61,15 +69,19 @@ class UhidHelperClient(
         private set
 
     fun start(): Boolean {
+        var spawnedProc: Process? = null
         synchronized(lifecycleLock) {
             if (isAlive()) return true
             cleanupProcessInternal(sendShutdown = false, notifyDeath = false)
             closedFlag.set(false)
             lastError = ""
             lastStderrLines = ""
+            firstStdoutLine = null
+            firstStderrLine = null
             absRange = intArrayOf(0, 0, 0, 0)
 
             val apkPath = appContext.packageCodePath
+            val apkFile = File(apkPath)
             val nativeLibDir = appContext.applicationInfo.nativeLibraryDir ?: ""
             val cmd = arrayOf(
                 "app_process",
@@ -80,8 +92,9 @@ class UhidHelperClient(
             )
 
             Logger.log(
-                "UhidHelper",
-                "Menjalankan Helper mode: ${cmd.joinToString(" ")}"
+                LOG_TAG,
+                "Perintah dijalankan: ${cmd.joinToString(" ")} | " +
+                    "apkAda=${apkFile.exists()} (${apkFile.length()} B) | nativeLibDir=$nativeLibDir"
             )
 
             val proc = try {
@@ -96,10 +109,18 @@ class UhidHelperClient(
                 method.invoke(null, cmd, null, null) as Process
             } catch (t: Throwable) {
                 val actual = (t as? InvocationTargetException)?.targetException ?: t
-                lastError = "Gagal Shizuku.newProcess app_process: ${actual.javaClass.simpleName}: ${actual.message}"
-                Logger.log("UhidHelper", lastError)
+                lastError = "Gagal Shizuku.newProcess app_process: ${UhidCoreEngine.formatShortStackTrace(actual)}"
+                Logger.log(LOG_TAG, lastError)
                 return false
             }
+
+            spawnedProc = proc
+            val aliveNow = safeIsProcessAlive(proc)
+            val exitNow = readExitCodeSafely(proc, waitMs = 0L)
+            Logger.log(
+                LOG_TAG,
+                "Proses dibuat: prosesHidup=$aliveNow | exitCode=$exitNow | info=$proc"
+            )
 
             val ready = CompletableFuture<Boolean>()
             readyFuture = ready
@@ -133,12 +154,30 @@ class UhidHelperClient(
             readyFuture?.get(STARTUP_READY_TIMEOUT_MS, TimeUnit.MILLISECONDS) == true
         } catch (t: Throwable) {
             val stderrNote = lastStderrLines.ifBlank { "none" }
-            lastError = "Helper mode timeout/gagal startup (${t.javaClass.simpleName}: ${t.message}) | stderr=$stderrNote"
+            val alive = spawnedProc?.let { safeIsProcessAlive(it) } ?: false
+            val exitCode = spawnedProc?.let { readExitCodeSafely(it, waitMs = 100L) } ?: "?"
+            lastError = "Helper gagal/timeout startup (${UhidCoreEngine.formatShortStackTrace(t)}) | " +
+                "prosesHidup=$alive | exitCode=$exitCode | " +
+                "firstStdout=${firstStdoutLine ?: "<tidak ada>"} | " +
+                "firstStderr=${firstStderrLine ?: "<tidak ada>"} | stderr=$stderrNote"
             false
         }
 
         if (!readyOk) {
-            Logger.log("UhidHelper", "Gagal memulai Helper mode: $lastError")
+            try {
+                stderrThread?.join(200L)
+            } catch (_: InterruptedException) {}
+            val aliveAfter = spawnedProc?.let { safeIsProcessAlive(it) } ?: false
+            val exitAfter = spawnedProc?.let { readExitCodeSafely(it, waitMs = 50L) } ?: "?"
+            if (lastError.isBlank()) {
+                lastError = "Helper gagal siap | prosesHidup=$aliveAfter | exitCode=$exitAfter | " +
+                    "stderr=${lastStderrLines.ifBlank { "none" }}"
+            }
+            Logger.log(
+                LOG_TAG,
+                "Gagal memulai Helper: $lastError | prosesHidup=$aliveAfter | exitCode=$exitAfter | " +
+                    "firstStdout=${firstStdoutLine ?: "<tidak ada>"} | firstStderr=${firstStderrLine ?: "<tidak ada>"}"
+            )
             close(sendShutdown = false)
             return false
         }
@@ -148,18 +187,26 @@ class UhidHelperClient(
     fun isAlive(): Boolean {
         val proc = process ?: return false
         if (closedFlag.get()) return false
-        return try {
-            proc.isAlive
-        } catch (_: Throwable) {
-            false
-        }
+        return safeIsProcessAlive(proc)
     }
 
     fun ping(): Boolean = sendCommand("PING", timeoutMs = 1500L)?.ok == true
 
     fun openKeyboard(): Boolean {
-        val rsp = sendCommand("OPEN_KBD") ?: return false
-        if (!rsp.ok) lastError = rsp.payload
+        val rsp = sendCommand("OPEN_KBD")
+        if (rsp == null) {
+            val err = lastError.ifBlank { "Tidak ada respon OPEN_KBD (prosesHidup=${isAlive()})" }
+            lastError = err
+            Logger.log(LOG_TAG, "OPEN_KBD gagal: $err | prosesHidup=${isAlive()}")
+            return false
+        }
+        if (!rsp.ok) {
+            lastError = rsp.payload
+        }
+        Logger.log(
+            LOG_TAG,
+            "Hasil buka /dev/uhid & buat keyboard: ok=${rsp.ok} | prosesHidup=${isAlive()} | ${rsp.payload}"
+        )
         return rsp.ok
     }
 
@@ -176,7 +223,10 @@ class UhidHelperClient(
             ""
         }
         val rsp = sendCommand("KEY|$modifierMask|$csv") ?: return false
-        if (!rsp.ok) lastError = rsp.payload
+        if (!rsp.ok) {
+            lastError = rsp.payload
+            Logger.log(LOG_TAG, "KEY gagal: ${rsp.payload}")
+        }
         return rsp.ok
     }
 
@@ -185,14 +235,29 @@ class UhidHelperClient(
     }
 
     fun openMouse(): Boolean {
-        val rsp = sendCommand("OPEN_MOUSE") ?: return false
-        if (!rsp.ok) lastError = rsp.payload
+        val rsp = sendCommand("OPEN_MOUSE")
+        if (rsp == null) {
+            val err = lastError.ifBlank { "Tidak ada respon OPEN_MOUSE (prosesHidup=${isAlive()})" }
+            lastError = err
+            Logger.log(LOG_TAG, "OPEN_MOUSE gagal: $err | prosesHidup=${isAlive()}")
+            return false
+        }
+        if (!rsp.ok) {
+            lastError = rsp.payload
+        }
+        Logger.log(
+            LOG_TAG,
+            "Hasil buka /dev/uhid & buat mouse: ok=${rsp.ok} | prosesHidup=${isAlive()} | ${rsp.payload}"
+        )
         return rsp.ok
     }
 
     fun sendMouseReport(buttonsMask: Int, dx: Int, dy: Int, wheel: Int): Boolean {
         val rsp = sendCommand("MOUSE|$buttonsMask|$dx|$dy|$wheel") ?: return false
-        if (!rsp.ok) lastError = rsp.payload
+        if (!rsp.ok) {
+            lastError = rsp.payload
+            Logger.log(LOG_TAG, "MOUSE gagal: ${rsp.payload}")
+        }
         return rsp.ok
     }
 
@@ -202,7 +267,7 @@ class UhidHelperClient(
 
     fun getMouseDebugInfo(): String {
         val rsp = sendCommand("MOUSE_DEBUG", timeoutMs = 1500L)
-        return rsp?.payload ?: "helperClosed | lastErr=${lastError.ifBlank { "none" }}"
+        return rsp?.payload ?: "helperClosed | prosesHidup=${isAlive()} | lastErr=${lastError.ifBlank { "none" }}"
     }
 
     fun queryLastError(): String {
@@ -215,6 +280,7 @@ class UhidHelperClient(
         val rsp = sendCommand("LOCK_START", timeoutMs = TOUCH_LOCK_START_TIMEOUT_MS) ?: return false
         if (!rsp.ok) {
             lastError = rsp.payload
+            Logger.log(LOG_TAG, "LOCK_START gagal: ${rsp.payload}")
             return false
         }
         val parts = rsp.payload.split(',')
@@ -240,8 +306,35 @@ class UhidHelperClient(
         }
     }
 
+    private fun safeIsProcessAlive(proc: Process): Boolean {
+        return try {
+            proc.isAlive
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun readExitCodeSafely(proc: Process, waitMs: Long): String {
+        if (waitMs > 0L) {
+            try {
+                proc.waitFor(waitMs, TimeUnit.MILLISECONDS)
+            } catch (_: Throwable) {}
+        }
+        return try {
+            proc.exitValue().toString()
+        } catch (_: IllegalThreadStateException) {
+            "masih berjalan"
+        } catch (t: Throwable) {
+            "err:${t.javaClass.simpleName}"
+        }
+    }
+
     private fun sendCommand(cmdWithArgs: String, timeoutMs: Long = COMMAND_TIMEOUT_MS): HelperResponse? {
         if (closedFlag.get() || !isAlive()) {
+            val procNote = process?.let { "prosesHidup=${safeIsProcessAlive(it)}, exit=${readExitCodeSafely(it, 0L)}" }
+                ?: "process=null"
+            lastError = "Perintah $cmdWithArgs dibatalkan: Helper tidak hidup ($procNote | lastErr=${lastError.ifBlank { "none" }})"
+            Logger.log(LOG_TAG, lastError)
             return null
         }
         val id = nextReqId.getAndIncrement()
@@ -256,21 +349,30 @@ class UhidHelperClient(
             future.get(timeoutMs, TimeUnit.MILLISECONDS)
         } catch (t: Throwable) {
             pendingResponses.remove(id)
-            lastError = "Timeout/error perintah Helper ($cmdWithArgs): ${t.javaClass.simpleName}: ${t.message}"
+            val procAlive = process?.let { safeIsProcessAlive(it) } ?: false
+            val exitCode = process?.let { readExitCodeSafely(it, 0L) } ?: "?"
+            lastError = "Timeout/error perintah ($cmdWithArgs): ${UhidCoreEngine.formatShortStackTrace(t)} | " +
+                "prosesHidup=$procAlive | exitCode=$exitCode | stderr=${lastStderrLines.ifBlank { "none" }}"
+            Logger.log(LOG_TAG, lastError)
             null
         }
     }
 
     private fun writeRawLine(line: String): Boolean {
         return synchronized(writeLock) {
-            val out = stdinStream ?: return@synchronized false
+            val out = stdinStream
+            if (out == null) {
+                lastError = "stdin Helper null saat mengirim perintah"
+                return@synchronized false
+            }
             try {
                 out.write(line.toByteArray(StandardCharsets.UTF_8))
                 out.write('\n'.code)
                 out.flush()
                 true
             } catch (t: Throwable) {
-                lastError = "Gagal menulis ke stdin Helper: ${t.message}"
+                lastError = "Gagal menulis ke stdin Helper: ${UhidCoreEngine.formatShortStackTrace(t)}"
+                Logger.log(LOG_TAG, lastError)
                 false
             }
         }
@@ -291,31 +393,58 @@ class UhidHelperClient(
 
     private fun readStdoutLoop(proc: Process, ready: CompletableFuture<Boolean>) {
         var unexpectedReason: String? = null
+        var sawAnyLine = false
         try {
             BufferedReader(InputStreamReader(proc.inputStream, StandardCharsets.UTF_8)).use { reader ->
                 while (true) {
                     val line = reader.readLine() ?: break
-                    handleProtocolLine(line, ready)
+                    if (!sawAnyLine) {
+                        sawAnyLine = true
+                        firstStdoutLine = line
+                        Logger.log(LOG_TAG, "Baris pertama stdout: $line")
+                    }
+                    handleProtocolLine(proc, line, ready)
+                }
+                if (!sawAnyLine) {
+                    firstStdoutLine = "<EOF kosong>"
+                    Logger.log(LOG_TAG, "Baris pertama stdout: <EOF kosong> (tidak ada output stdout)")
                 }
             }
         } catch (t: Throwable) {
             if (!closedFlag.get()) {
-                unexpectedReason = "${t.javaClass.simpleName}: ${t.message}"
+                val trace = UhidCoreEngine.formatShortStackTrace(t)
+                unexpectedReason = trace
+                Logger.log(LOG_TAG, "Error membaca stdout Helper: $trace")
             }
         } finally {
+            if (!closedFlag.get()) {
+                try {
+                    stderrThread?.join(250L)
+                } catch (_: InterruptedException) {}
+            }
+            val exitCode = readExitCodeSafely(proc, waitMs = if (closedFlag.get()) 0L else 150L)
+            val aliveNow = safeIsProcessAlive(proc)
             if (!ready.isDone) {
                 val errSuffix = lastStderrLines.ifBlank { unexpectedReason ?: "stdout EOF" }
-                lastError = "Helper berhenti sebelum siap ($errSuffix)"
+                lastError = "Helper berhenti sebelum siap ($errSuffix) | prosesHidup=$aliveNow | exitCode=$exitCode"
+                Logger.log(LOG_TAG, lastError)
                 ready.complete(false)
             }
-            failAllPending("Helper stdout berakhir")
+            failAllPending("Helper stdout berakhir (exitCode=$exitCode)")
             val wasIntentional = closedFlag.get()
             if (!wasIntentional) {
-                val reason = unexpectedReason ?: if (lastStderrLines.isNotBlank()) {
-                    "stderr=${lastStderrLines}"
-                } else {
-                    "process_eof"
+                val reason = buildString {
+                    append("exitCode=").append(exitCode)
+                    append(" | prosesHidup=").append(aliveNow)
+                    if (!unexpectedReason.isNullOrBlank()) {
+                        append(" | ").append(unexpectedReason)
+                    } else if (lastStderrLines.isNotBlank()) {
+                        append(" | stderr=").append(lastStderrLines)
+                    } else {
+                        append(" | stdout_eof")
+                    }
                 }
+                Logger.log(LOG_TAG, "Proses Helper keluar/berhenti tak terduga: $reason")
                 synchronized(lifecycleLock) {
                     if (process === proc) {
                         cleanupProcessInternal(sendShutdown = false, notifyDeath = false)
@@ -326,7 +455,7 @@ class UhidHelperClient(
         }
     }
 
-    private fun handleProtocolLine(line: String, ready: CompletableFuture<Boolean>) {
+    private fun handleProtocolLine(proc: Process, line: String, ready: CompletableFuture<Boolean>) {
         if (line.startsWith("RSP|")) {
             val parts = line.split('|', limit = 4)
             if (parts.size >= 3) {
@@ -345,10 +474,20 @@ class UhidHelperClient(
             val jniReady = parts.getOrNull(3) == "1"
             val jniDetail = parts.getOrNull(4) ?: ""
             Logger.log(
-                "UhidHelper",
-                "Helper siap (pid=$pid | jniTouchGrab=$jniReady | detail=$jniDetail)"
+                LOG_TAG,
+                "Helper siap (pid=$pid | prosesHidup=${safeIsProcessAlive(proc)} | jniTouchGrab=$jniReady | detail=$jniDetail)"
             )
             ready.complete(true)
+            return
+        }
+
+        if (line.startsWith("EVT|ERR|")) {
+            val detail = line.removePrefix("EVT|ERR|")
+            lastError = "Error di proses Helper: $detail"
+            Logger.log(LOG_TAG, lastError)
+            if (!ready.isDone) {
+                ready.complete(false)
+            }
             return
         }
 
@@ -384,25 +523,39 @@ class UhidHelperClient(
             val restored = parts.getOrNull(4) == "1"
             val errMsg = parts.getOrNull(5) ?: ""
             onTouchLockCallbacks.onTouchLockCompleted(success, reason, errMsg, restored)
+            return
         }
+
+        Logger.log(LOG_TAG, "Stdout Helper lain: $line")
     }
 
     private fun readStderrLoop(proc: Process) {
-        val recent = ArrayList<String>(8)
+        val recent = ArrayList<String>(12)
+        var loggedFirst = false
         try {
             BufferedReader(InputStreamReader(proc.errorStream, StandardCharsets.UTF_8)).use { reader ->
                 while (true) {
                     val line = reader.readLine() ?: break
-                    val trimmed = line.trim()
-                    if (trimmed.isNotEmpty()) {
-                        if (recent.size >= 8) recent.removeAt(0)
-                        recent.add(trimmed)
-                        lastStderrLines = recent.joinToString(" | ")
-                        Logger.log("UhidHelper", "STDERR: $trimmed")
+                    val clean = line.trimEnd('\r')
+                    if (!loggedFirst) {
+                        loggedFirst = true
+                        firstStderrLine = clean.ifBlank { "<baris kosong>" }
+                        Logger.log(LOG_TAG, "Baris pertama stderr: ${firstStderrLine}")
                     }
+                    if (recent.size >= 12) recent.removeAt(0)
+                    recent.add(clean)
+                    lastStderrLines = recent.joinToString(" | ")
+                    Logger.log(LOG_TAG, "STDERR: $clean")
                 }
             }
-        } catch (_: Throwable) {}
+        } catch (t: Throwable) {
+            if (!closedFlag.get()) {
+                Logger.log(
+                    LOG_TAG,
+                    "Error membaca stderr Helper: ${UhidCoreEngine.formatShortStackTrace(t)}"
+                )
+            }
+        }
     }
 
     private fun parseIntCsv(csv: String): IntArray {

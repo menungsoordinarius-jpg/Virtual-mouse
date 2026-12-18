@@ -251,6 +251,23 @@ class UhidCoreEngine(
     companion object {
         private const val UHID_PATH = "/dev/uhid"
         private const val UHID_DESTROY = 1
+
+        fun formatShortStackTrace(t: Throwable, maxFrames: Int = 5): String {
+            val frames = t.stackTrace.take(maxFrames).joinToString(" <- ") { el ->
+                val loc = when {
+                    el.isNativeMethod -> "Native"
+                    el.lineNumber >= 0 -> "${el.fileName ?: "?"}:${el.lineNumber}"
+                    else -> el.fileName ?: "?"
+                }
+                "${el.className.substringAfterLast('.')}.${el.methodName}($loc)"
+            }
+            val msg = t.message?.replace('\r', ' ')?.replace('\n', ' ') ?: "null"
+            return if (frames.isNotEmpty()) {
+                "${t.javaClass.simpleName}: $msg | stack=[$frames]"
+            } else {
+                "${t.javaClass.simpleName}: $msg"
+            }
+        }
         private const val UHID_START = 2
         private const val UHID_STOP = 3
         private const val UHID_OPEN = 4
@@ -514,6 +531,18 @@ class UhidCoreEngine(
         private set
 
     @Volatile
+    var lastOpenUhidResult: String = "belum dicoba"
+        private set
+
+    @Volatile
+    var lastCreateMouseResult: String = "belum dicoba"
+        private set
+
+    @Volatile
+    var lastCreateKeyboardResult: String = "belum dicoba"
+        private set
+
+    @Volatile
     private var mouseStartSeen: Boolean = false
 
     @Volatile
@@ -555,7 +584,11 @@ class UhidCoreEngine(
             closeKeyboardInternal()
             lastErrorMessage = ""
 
-            val fd = openUhidFd() ?: return false
+            val fd = openUhidFd("keyboard")
+            if (fd == null) {
+                lastCreateKeyboardResult = "dilewati ($lastOpenUhidResult)"
+                return false
+            }
             keyboardFd = fd
 
             val ok = sendCreate2(
@@ -568,6 +601,11 @@ class UhidCoreEngine(
                 product = 0x5678,
                 descriptor = KEYBOARD_REPORT_DESCRIPTOR
             )
+            lastCreateKeyboardResult = if (ok) {
+                "OK (UHID_CREATE2 keyboard berhasil)"
+            } else {
+                "GAGAL (${lastErrorMessage.ifBlank { "UHID_CREATE2 false" }})"
+            }
             if (!ok) {
                 closeKeyboardInternal()
             }
@@ -629,7 +667,11 @@ class UhidCoreEngine(
             mouseReportFailCount = 0L
             mouseSeenEvents.clear()
 
-            val fd = openUhidFd() ?: return false
+            val fd = openUhidFd("mouse")
+            if (fd == null) {
+                lastCreateMouseResult = "dilewati ($lastOpenUhidResult)"
+                return false
+            }
             mouseFdOpened = true
             mouseFd = fd
 
@@ -645,6 +687,11 @@ class UhidCoreEngine(
                 isMouse = true
             )
             mouseDeviceCreated = ok
+            lastCreateMouseResult = if (ok) {
+                "OK (UHID_CREATE2 mouse berhasil | start=$mouseStartSeen | open=$mouseOpenSeen)"
+            } else {
+                "GAGAL (${lastErrorMessage.ifBlank { "UHID_CREATE2 false" }})"
+            }
             if (!ok) {
                 closeMouseInternal()
             }
@@ -955,14 +1002,20 @@ class UhidCoreEngine(
         }
     }
 
-    private fun openUhidFd(): FileDescriptor? {
+    private fun openUhidFd(targetLabel: String = "uhid"): FileDescriptor? {
         return try {
-            Os.open(UHID_PATH, OsConstants.O_RDWR or OsConstants.O_NONBLOCK, 0)
+            val fd = Os.open(UHID_PATH, OsConstants.O_RDWR or OsConstants.O_NONBLOCK, 0)
+            lastOpenUhidResult = "OK ($UHID_PATH terbuka untuk $targetLabel, fdValid=${fd.valid()})"
+            fd
         } catch (e: ErrnoException) {
-            lastErrorMessage = "Gagal buka $UHID_PATH: errno=${e.errno} (${e.message})"
+            val msg = "Gagal buka $UHID_PATH ($targetLabel): errno=${e.errno} (${e.message})"
+            lastErrorMessage = msg
+            lastOpenUhidResult = "GAGAL: $msg"
             null
         } catch (t: Throwable) {
-            lastErrorMessage = "Gagal buka $UHID_PATH: ${t.javaClass.simpleName} - ${t.message}"
+            val msg = "Gagal buka $UHID_PATH ($targetLabel): ${formatShortStackTrace(t)}"
+            lastErrorMessage = msg
+            lastOpenUhidResult = "GAGAL: $msg"
             null
         }
     }
@@ -1022,7 +1075,7 @@ class UhidCoreEngine(
             lastErrorMessage = "Gagal UHID_CREATE2: errno=${e.errno} (${e.message})"
             false
         } catch (t: Throwable) {
-            lastErrorMessage = "Gagal UHID_CREATE2: ${t.javaClass.simpleName} - ${t.message}"
+            lastErrorMessage = "Gagal UHID_CREATE2: ${formatShortStackTrace(t)}"
             false
         }
     }
