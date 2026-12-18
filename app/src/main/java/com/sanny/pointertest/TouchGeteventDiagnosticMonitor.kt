@@ -30,29 +30,6 @@ class TouchGeteventDiagnosticMonitor(
         fun onScroll(vScroll: Float)
     }
 
-    private companion object {
-        private val MIN_MAX_REGEX = Regex("""min\s+(-?\d+)\s*,\s*max\s+(-?\d+)""")
-        private val HEX_0035_REGEX = Regex("""\b0035\b""")
-        private val HEX_0036_REGEX = Regex("""\b0036\b""")
-    }
-
-    private data class InputDeviceCandidate(
-        val path: String,
-        val name: String,
-        val hasMtX: Boolean,
-        val hasMtY: Boolean,
-        val minX: Int,
-        val maxX: Int,
-        val hasXRange: Boolean,
-        val minY: Int,
-        val maxY: Int,
-        val hasYRange: Boolean,
-        val hasDirectProp: Boolean
-    ) {
-        val isGcore: Boolean get() = name.contains("gcore", ignoreCase = true)
-        val isMultitouch: Boolean get() = hasMtX && hasMtY
-    }
-
     private val lifecycleLock = Any()
 
     @Volatile
@@ -190,12 +167,12 @@ class TouchGeteventDiagnosticMonitor(
         val probeOutput = probeResult.first
         if (probeOutput == null) {
             ControllerStateController.setRawTouchMouseActive(false)
-            Logger.log("GeteventTouch", "Gagal probe getevent -lp (pakai fallback TouchZone): ${probeResult.second}")
+            Logger.log("GeteventTouch", "Gagal probe getevent -p (pakai fallback TouchZone): ${probeResult.second}")
             return
         }
 
-        val candidates = parseGeteventProbe(probeOutput)
-        val selected = selectTouchCandidate(candidates)
+        val candidates = UhidCoreEngine.parseGeteventOutput(probeOutput)
+        val selected = UhidCoreEngine.selectBestTouchCandidate(candidates)
         if (selected == null) {
             ControllerStateController.setRawTouchMouseActive(false)
             Logger.log("GeteventTouch", "Device touchscreen/gcore tidak ditemukan; tetap pakai jalur TouchZone.")
@@ -203,10 +180,10 @@ class TouchGeteventDiagnosticMonitor(
         }
 
         processor.setRawRange(
-            hasXRange = selected.hasXRange,
+            hasXRange = selected.maxX > selected.minX,
             minX = selected.minX,
             maxX = selected.maxX,
-            hasYRange = selected.hasYRange,
+            hasYRange = selected.maxY > selected.minY,
             minY = selected.minY,
             maxY = selected.maxY
         )
@@ -492,6 +469,8 @@ class TouchGeteventDiagnosticMonitor(
 
     private fun runGeteventProbe(): Pair<String?, String> {
         val cmds = listOf(
+            arrayOf("/system/bin/getevent", "-p"),
+            arrayOf("getevent", "-p"),
             arrayOf("/system/bin/getevent", "-lp"),
             arrayOf("getevent", "-lp")
         )
@@ -519,102 +498,6 @@ class TouchGeteventDiagnosticMonitor(
             }
         }
         return Pair(null, lastErr)
-    }
-
-    private fun parseGeteventProbe(output: String): List<InputDeviceCandidate> {
-        val list = ArrayList<InputDeviceCandidate>()
-        var currentPath: String? = null
-        var currentName = ""
-        var hasMtX = false
-        var hasMtY = false
-        var minX = 0
-        var maxX = 0
-        var hasXRange = false
-        var minY = 0
-        var maxY = 0
-        var hasYRange = false
-        var hasDirect = false
-
-        fun flush() {
-            val path = currentPath ?: return
-            list.add(
-                InputDeviceCandidate(
-                    path = path,
-                    name = currentName,
-                    hasMtX = hasMtX,
-                    hasMtY = hasMtY,
-                    minX = minX,
-                    maxX = maxX,
-                    hasXRange = hasXRange,
-                    minY = minY,
-                    maxY = maxY,
-                    hasYRange = hasYRange,
-                    hasDirectProp = hasDirect
-                )
-            )
-        }
-
-        for (raw in output.lineSequence()) {
-            val line = raw.trim()
-            if (line.startsWith("add device ")) {
-                flush()
-                val colonIdx = line.indexOf(':')
-                currentPath = if (colonIdx >= 0) line.substring(colonIdx + 1).trim() else null
-                currentName = ""
-                hasMtX = false
-                hasMtY = false
-                minX = 0
-                maxX = 0
-                hasXRange = false
-                minY = 0
-                maxY = 0
-                hasYRange = false
-                hasDirect = false
-            } else if (currentPath != null) {
-                if (line.startsWith("name:")) {
-                    currentName = line.substringAfter("name:").trim().trim('"')
-                } else {
-                    if (line.contains("ABS_MT_POSITION_X") || HEX_0035_REGEX.containsMatchIn(line)) {
-                        hasMtX = true
-                        val m = MIN_MAX_REGEX.find(line)
-                        if (m != null) {
-                            val lo = m.groupValues[1].toIntOrNull()
-                            val hi = m.groupValues[2].toIntOrNull()
-                            if (lo != null && hi != null && hi > lo) {
-                                minX = lo
-                                maxX = hi
-                                hasXRange = true
-                            }
-                        }
-                    }
-                    if (line.contains("ABS_MT_POSITION_Y") || HEX_0036_REGEX.containsMatchIn(line)) {
-                        hasMtY = true
-                        val m = MIN_MAX_REGEX.find(line)
-                        if (m != null) {
-                            val lo = m.groupValues[1].toIntOrNull()
-                            val hi = m.groupValues[2].toIntOrNull()
-                            if (lo != null && hi != null && hi > lo) {
-                                minY = lo
-                                maxY = hi
-                                hasYRange = true
-                            }
-                        }
-                    }
-                    if (line.contains("INPUT_PROP_DIRECT") || line.contains("DIRECT")) {
-                        hasDirect = true
-                    }
-                }
-            }
-        }
-        flush()
-        return list
-    }
-
-    private fun selectTouchCandidate(candidates: List<InputDeviceCandidate>): InputDeviceCandidate? {
-        return candidates.firstOrNull { it.isGcore && it.isMultitouch }
-            ?: candidates.firstOrNull { it.isGcore }
-            ?: candidates.firstOrNull { it.isMultitouch && it.hasDirectProp }
-            ?: candidates.firstOrNull { it.isMultitouch }
     }
 
     private fun invokeShizukuNewProcess(cmd: Array<String>): Process {

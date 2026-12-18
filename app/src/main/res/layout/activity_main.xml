@@ -375,6 +375,47 @@
                         android:layout_marginStart="16dp"
                         android:background="?attr/oneUiDividerColor" />
 
+                    <!-- Baris: Koneksi UHID -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:minHeight="36dp"
+                        android:orientation="horizontal"
+                        android:paddingTop="8dp"
+                        android:paddingBottom="10dp">
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="8dp"
+                            android:layout_weight="1"
+                            android:text="@string/label_uhid_connection"
+                            android:textColor="?attr/oneUiTextPrimary"
+                            android:textSize="14sp" />
+
+                        <TextView
+                            android:id="@+id/tvUhidConnectionStatus"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:background="@drawable/bg_status_badge_red"
+                            android:paddingStart="10dp"
+                            android:paddingTop="4dp"
+                            android:paddingEnd="10dp"
+                            android:paddingBottom="4dp"
+                            android:tag="uhid_connection_status"
+                            android:text="@string/status_not_active"
+                            android:textColor="@color/oneui_chip_red_text"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="1dp"
+                        android:layout_marginStart="16dp"
+                        android:background="?attr/oneUiDividerColor" />
+
                     <!-- Baris Aksi: Minta Izin Shizuku & Segarkan -->
                     <LinearLayout
                         android:layout_width="match_parent"
@@ -1738,6 +1779,143 @@
                         android:text="@string/controller_hide_from_recording_helper"
                         android:textColor="?attr/oneUiTextSecondary"
                         android:textSize="12sp" />
+
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="1dp"
+                        android:layout_marginStart="16dp"
+                        android:layout_marginBottom="4dp"
+                        android:background="?attr/oneUiDividerColor" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:paddingTop="8dp"
+                        android:paddingBottom="10dp">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginBottom="8dp"
+                            android:text="@string/controller_connection_method"
+                            android:textColor="?attr/oneUiTextPrimary"
+                            android:textSize="14sp" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal">
+
+                            <com.google.android.material.card.MaterialCardView
+                                android:id="@+id/cardConnModeAuto"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:minHeight="48dp"
+                                android:tag="uhid_conn_mode_auto_button"
+                                app:cardBackgroundColor="@color/oneui_primary"
+                                app:cardCornerRadius="16dp"
+                                app:cardElevation="0dp"
+                                app:strokeWidth="0dp">
+
+                                <TextView
+                                    android:id="@+id/tvConnModeAuto"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:gravity="center"
+                                    android:minHeight="48dp"
+                                    android:padding="8dp"
+                                    android:text="@string/uhid_method_auto"
+                                    android:textColor="@color/oneui_on_primary"
+                                    android:textSize="13sp"
+                                    android:textStyle="bold" />
+                            </com.google.android.material.card.MaterialCardView>
+
+                            <Space
+                                android:layout_width="8dp"
+                                android:layout_height="1dp" />
+
+                            <com.google.android.material.card.MaterialCardView
+                                android:id="@+id/cardConnModeUserService"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:minHeight="48dp"
+                                android:tag="uhid_conn_mode_userservice_button"
+                                app:cardBackgroundColor="?attr/oneUiModeUnselectedColor"
+                                app:cardCornerRadius="16dp"
+                                app:cardElevation="0dp"
+                                app:strokeWidth="0dp">
+
+                                <TextView
+                                    android:id="@+id/tvConnModeUserService"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:gravity="center"
+                                    android:minHeight="48dp"
+                                    android:padding="8dp"
+                                    android:text="@string/uhid_method_userservice"
+                                    android:textColor="?attr/oneUiTextPrimary"
+                                    android:textSize="13sp"
+                                    android:textStyle="bold" />
+                            </com.google.android.material.card.MaterialCardView>
+
+                            <Space
+                                android:layout_width="8dp"
+                                android:layout_height="1dp" />
+
+                            <com.google.android.material.card.MaterialCardView
+                                android:id="@+id/cardConnModeHelper"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:minHeight="48dp"
+                                android:tag="uhid_conn_mode_helper_button"
+                                app:cardBackgroundColor="?attr/oneUiModeUnselectedColor"
+                                app:cardCornerRadius="16dp"
+                                app:cardElevation="0dp"
+                                app:strokeWidth="0dp">
+
+                                <TextView
+                                    android:id="@+id/tvConnModeHelper"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:gravity="center"
+                                    android:minHeight="48dp"
+                                    android:padding="8dp"
+                                    android:text="@string/uhid_method_helper"
+                                    android:textColor="?attr/oneUiTextPrimary"
+                                    android:textSize="13sp"
+                                    android:textStyle="bold" />
+                            </com.google.android.material.card.MaterialCardView>
+                        </LinearLayout>
+
+                        <TextView
+                            android:id="@+id/tvConnMethodRemembered"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:tag="uhid_conn_mode_remembered"
+                            android:textColor="@color/oneui_primary"
+                            android:textSize="12sp"
+                            android:textStyle="bold"
+                            android:visibility="gone" />
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:text="@string/controller_connection_method_helper"
+                            android:textColor="?attr/oneUiTextSecondary"
+                            android:textSize="12sp" />
+                    </LinearLayout>
 
                     <LinearLayout
                         android:id="@+id/layoutControllerAutoAccessibilityWarning"

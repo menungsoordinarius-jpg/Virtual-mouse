@@ -166,6 +166,11 @@ class MainActivity : AppCompatActivity() {
         updateCameraSensitivityUi(ControllerConfigStore.cameraSensitivity.value)
         updateButtonScaleUi(ControllerConfigStore.buttonScalePercent.value)
         updateHideControllerSwitch(ControllerConfigStore.hideFromRecording.value)
+        updateUhidConnectionMethodUi(
+            ControllerConfigStore.uhidConnectionPreference.value,
+            ControllerConfigStore.rememberedUhidAutoMethod.value
+        )
+        updateUhidConnectionStatusDisplay(ControllerStateController.activeUhidMethod.value)
         updateUhidClickModeUi(ControllerConfigStore.uhidClickMode.value)
         updateUhidDoubleTapWaitUi(ControllerConfigStore.uhidDoubleTapWaitMs.value)
         updateSystemTouchLockSwitch(ControllerConfigStore.systemTouchLockEnabled.value)
@@ -501,6 +506,20 @@ class MainActivity : AppCompatActivity() {
         binding.switchHideControllerFromRecording.setOnCheckedChangeListener { _, isChecked ->
             if (isUpdatingHideControllerSwitch) return@setOnCheckedChangeListener
             ControllerConfigStore.setHideFromRecording(this, isChecked)
+        }
+
+        updateUhidConnectionMethodUi(
+            ControllerConfigStore.uhidConnectionPreference.value,
+            ControllerConfigStore.rememberedUhidAutoMethod.value
+        )
+        binding.cardConnModeAuto.setOnClickListener {
+            ControllerConfigStore.setUhidConnectionPreference(this, UhidConnectionPreference.AUTO)
+        }
+        binding.cardConnModeUserService.setOnClickListener {
+            ControllerConfigStore.setUhidConnectionPreference(this, UhidConnectionPreference.USER_SERVICE)
+        }
+        binding.cardConnModeHelper.setOnClickListener {
+            ControllerConfigStore.setUhidConnectionPreference(this, UhidConnectionPreference.HELPER)
         }
 
         binding.btnWarningEnterEditMode.setOnClickListener {
@@ -840,6 +859,30 @@ class MainActivity : AppCompatActivity() {
         }
 
         lifecycleScope.launch {
+            ControllerStateController.activeUhidMethod.collect { method ->
+                updateUhidConnectionStatusDisplay(method)
+            }
+        }
+
+        lifecycleScope.launch {
+            ControllerConfigStore.uhidConnectionPreference.collect { pref ->
+                updateUhidConnectionMethodUi(
+                    pref,
+                    ControllerConfigStore.rememberedUhidAutoMethod.value
+                )
+            }
+        }
+
+        lifecycleScope.launch {
+            ControllerConfigStore.rememberedUhidAutoMethod.collect { remembered ->
+                updateUhidConnectionMethodUi(
+                    ControllerConfigStore.uhidConnectionPreference.value,
+                    remembered
+                )
+            }
+        }
+
+        lifecycleScope.launch {
             ControllerConfigStore.buttons.collect {
                 updateControllerUi()
             }
@@ -960,6 +1003,72 @@ class MainActivity : AppCompatActivity() {
         isUpdatingHideControllerSwitch = true
         binding.switchHideControllerFromRecording.isChecked = enabled
         isUpdatingHideControllerSwitch = false
+    }
+
+    private fun updateUhidConnectionStatusDisplay(method: UhidActiveMethod) {
+        when (method) {
+            UhidActiveMethod.USER_SERVICE -> {
+                binding.tvUhidConnectionStatus.text = getString(R.string.uhid_connection_userservice)
+                binding.tvUhidConnectionStatus.setBackgroundResource(R.drawable.bg_status_badge_green)
+                binding.tvUhidConnectionStatus.setTextColor(
+                    ContextCompat.getColor(this, R.color.oneui_chip_green_text)
+                )
+            }
+            UhidActiveMethod.HELPER -> {
+                binding.tvUhidConnectionStatus.text = getString(R.string.uhid_connection_helper)
+                binding.tvUhidConnectionStatus.setBackgroundResource(R.drawable.bg_status_badge_green)
+                binding.tvUhidConnectionStatus.setTextColor(
+                    ContextCompat.getColor(this, R.color.oneui_chip_green_text)
+                )
+            }
+            UhidActiveMethod.NONE -> {
+                binding.tvUhidConnectionStatus.text = getString(R.string.status_not_active)
+                binding.tvUhidConnectionStatus.setBackgroundResource(R.drawable.bg_status_badge_red)
+                binding.tvUhidConnectionStatus.setTextColor(
+                    ContextCompat.getColor(this, R.color.oneui_chip_red_text)
+                )
+            }
+        }
+    }
+
+    private fun updateUhidConnectionMethodUi(
+        preference: UhidConnectionPreference,
+        rememberedMethod: UhidActiveMethod
+    ) {
+        val selectedBg = ContextCompat.getColor(this, R.color.oneui_primary)
+        val unselectedBg = resolveThemeAttrColor(R.attr.oneUiModeUnselectedColor, R.color.oneui_mode_unselected_bg)
+        val selectedText = ContextCompat.getColor(this, R.color.oneui_on_primary)
+        val unselectedText = resolveThemeAttrColor(R.attr.oneUiTextPrimary, R.color.oneui_text_primary)
+
+        fun applyChip(
+            card: com.google.android.material.card.MaterialCardView,
+            tv: android.widget.TextView,
+            target: UhidConnectionPreference
+        ) {
+            val active = (preference == target)
+            card.setCardBackgroundColor(if (active) selectedBg else unselectedBg)
+            tv.setTextColor(if (active) selectedText else unselectedText)
+            card.isSelected = active
+        }
+
+        applyChip(binding.cardConnModeAuto, binding.tvConnModeAuto, UhidConnectionPreference.AUTO)
+        applyChip(binding.cardConnModeUserService, binding.tvConnModeUserService, UhidConnectionPreference.USER_SERVICE)
+        applyChip(binding.cardConnModeHelper, binding.tvConnModeHelper, UhidConnectionPreference.HELPER)
+
+        if (preference == UhidConnectionPreference.AUTO && rememberedMethod != UhidActiveMethod.NONE) {
+            val methodName = if (rememberedMethod == UhidActiveMethod.HELPER) {
+                getString(R.string.uhid_connection_helper)
+            } else {
+                getString(R.string.uhid_connection_userservice)
+            }
+            binding.tvConnMethodRemembered.text = getString(
+                R.string.controller_connection_auto_remembered,
+                methodName
+            )
+            binding.tvConnMethodRemembered.visibility = View.VISIBLE
+        } else {
+            binding.tvConnMethodRemembered.visibility = View.GONE
+        }
     }
 
     private fun updateControllerUi() {

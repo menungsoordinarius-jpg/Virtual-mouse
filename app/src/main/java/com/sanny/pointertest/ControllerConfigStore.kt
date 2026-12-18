@@ -13,6 +13,18 @@ enum class UhidClickMode {
     INSTANT
 }
 
+enum class UhidConnectionPreference {
+    AUTO,
+    USER_SERVICE,
+    HELPER
+}
+
+enum class UhidActiveMethod {
+    NONE,
+    USER_SERVICE,
+    HELPER
+}
+
 object ControllerStateController {
     private val _isControllerOn = MutableStateFlow(false)
     val isControllerOn: StateFlow<Boolean> = _isControllerOn.asStateFlow()
@@ -69,6 +81,9 @@ object ControllerStateController {
 
     private val _inputModeLabel = MutableStateFlow("Mati")
     val inputModeLabel: StateFlow<String> = _inputModeLabel.asStateFlow()
+
+    private val _activeUhidMethod = MutableStateFlow(UhidActiveMethod.NONE)
+    val activeUhidMethod: StateFlow<UhidActiveMethod> = _activeUhidMethod.asStateFlow()
 
     fun setControllerOn(on: Boolean) {
         _isControllerOn.value = on
@@ -191,6 +206,10 @@ object ControllerStateController {
     fun setInputModeLabel(label: String) {
         _inputModeLabel.value = label
     }
+
+    fun setActiveUhidMethod(method: UhidActiveMethod) {
+        _activeUhidMethod.value = method
+    }
 }
 
 sealed class RawControllerTarget {
@@ -238,6 +257,8 @@ object ControllerConfigStore {
     private const val KEY_SYSTEM_TOUCH_LOCK_FORWARD_EDGES = "system_touch_lock_forward_edges"
     private const val KEY_SYSTEM_TOUCH_LOCK_EDGE_WIDTH_DP = "system_touch_lock_edge_width_dp"
     private const val KEY_HIDE_FROM_RECORDING = "hide_controller_from_recording"
+    private const val KEY_UHID_CONNECTION_PREFERENCE = "uhid_connection_preference"
+    private const val KEY_UHID_AUTO_REMEMBERED_METHOD = "uhid_auto_remembered_method"
     private const val KEY_LAYOUT_DATA_PREFIX = "layout_data_"
 
     const val DEFAULT_LAYOUT_GROUP_ID = AppGroup.DEFAULT_LAYOUT_GROUP_ID
@@ -306,6 +327,12 @@ object ControllerConfigStore {
 
     private val _hideFromRecording = MutableStateFlow(true)
     val hideFromRecording: StateFlow<Boolean> = _hideFromRecording.asStateFlow()
+
+    private val _uhidConnectionPreference = MutableStateFlow(UhidConnectionPreference.AUTO)
+    val uhidConnectionPreference: StateFlow<UhidConnectionPreference> = _uhidConnectionPreference.asStateFlow()
+
+    private val _rememberedUhidAutoMethod = MutableStateFlow(UhidActiveMethod.NONE)
+    val rememberedUhidAutoMethod: StateFlow<UhidActiveMethod> = _rememberedUhidAutoMethod.asStateFlow()
 
     @Volatile
     private var isInitialized = false
@@ -438,6 +465,16 @@ object ControllerConfigStore {
         val storedEdgeWidthDp = prefs.getInt(KEY_SYSTEM_TOUCH_LOCK_EDGE_WIDTH_DP, DEFAULT_TOUCH_LOCK_EDGE_WIDTH_DP)
         _systemTouchLockEdgeWidthDp.value = normalizeTouchLockEdgeWidthDp(storedEdgeWidthDp)
         _hideFromRecording.value = prefs.getBoolean(KEY_HIDE_FROM_RECORDING, true)
+        val storedConnPref = prefs.getString(KEY_UHID_CONNECTION_PREFERENCE, UhidConnectionPreference.AUTO.name)
+        _uhidConnectionPreference.value = UhidConnectionPreference.entries.firstOrNull {
+            it.name == storedConnPref
+        } ?: UhidConnectionPreference.AUTO
+        val storedRemembered = prefs.getString(KEY_UHID_AUTO_REMEMBERED_METHOD, UhidActiveMethod.NONE.name)
+        _rememberedUhidAutoMethod.value = when (storedRemembered) {
+            UhidActiveMethod.USER_SERVICE.name -> UhidActiveMethod.USER_SERVICE
+            UhidActiveMethod.HELPER.name -> UhidActiveMethod.HELPER
+            else -> UhidActiveMethod.NONE
+        }
 
         _buttons.value = activePayload.buttons
         _joysticks.value = activePayload.joysticks
@@ -624,6 +661,39 @@ object ControllerConfigStore {
         if (prev != enabled) {
             Logger.log("Controller", "Sembunyikan controller dari rekaman=${if (enabled) "ON" else "OFF"}")
         }
+    }
+
+    fun setUhidConnectionPreference(context: Context, pref: UhidConnectionPreference) {
+        val prev = _uhidConnectionPreference.value
+        _uhidConnectionPreference.value = pref
+        val editor = context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_UHID_CONNECTION_PREFERENCE, pref.name)
+        if (pref == UhidConnectionPreference.AUTO && prev != UhidConnectionPreference.AUTO) {
+            _rememberedUhidAutoMethod.value = UhidActiveMethod.NONE
+            editor.putString(KEY_UHID_AUTO_REMEMBERED_METHOD, UhidActiveMethod.NONE.name)
+        }
+        editor.apply()
+        if (prev != pref) {
+            Logger.log("Controller", "Metode koneksi UHID diubah ke ${pref.name}")
+            ControllerInputHub.getIfCreated()?.onConnectionPreferenceChanged()
+        }
+    }
+
+    fun setRememberedUhidAutoMethod(context: Context, method: UhidActiveMethod) {
+        val normalized = if (method == UhidActiveMethod.USER_SERVICE || method == UhidActiveMethod.HELPER) {
+            method
+        } else {
+            UhidActiveMethod.NONE
+        }
+        if (_rememberedUhidAutoMethod.value == normalized) return
+        _rememberedUhidAutoMethod.value = normalized
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_UHID_AUTO_REMEMBERED_METHOD, normalized.name)
+            .apply()
     }
 
     private fun normalizeDoubleTapWaitMs(waitMs: Int): Int {

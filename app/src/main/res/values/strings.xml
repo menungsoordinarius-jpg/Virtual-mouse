@@ -102,6 +102,15 @@
     <string name="action_enter_edit_mode">Masuk mode edit</string>
     <string name="action_restore_edit_button">Pulihkan tombol Edit</string>
     <string name="controller_notification_edit">Edit controller</string>
+    <string name="label_uhid_connection">Koneksi UHID</string>
+    <string name="uhid_connection_userservice">UserService</string>
+    <string name="uhid_connection_helper">Helper</string>
+    <string name="controller_connection_method">Metode koneksi</string>
+    <string name="uhid_method_auto">Otomatis</string>
+    <string name="uhid_method_userservice">UserService</string>
+    <string name="uhid_method_helper">Helper</string>
+    <string name="controller_connection_method_helper">Otomatis: coba UserService (maks 6 dtk), jika gagal pakai Helper dan ingat metode yang berhasil.</string>
+    <string name="controller_connection_auto_remembered">Metode otomatis tersimpan: %s</string>
     <string name="controller_helper">Atur tombol melayang (termasuk tombol Edit &amp; Hide), joystick WASD, dan skala tombol controller. Keyboard UHID dan tombol/joystick hanya aktif saat Controller ON; mouse virtual UHID tetap berjalan otomatis di mode Mouse Sistem.</string>
 
     <string name="section_general_settings">Pengaturan Umum</string>

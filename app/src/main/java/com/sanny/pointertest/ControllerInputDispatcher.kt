@@ -50,7 +50,8 @@ object ControllerInputHub {
 class ControllerInputDispatcher(private val appContext: Context) {
 
     companion object {
-        private const val BIND_TIMEOUT_MS = 10_000L
+        private const val BIND_TIMEOUT_AUTO_MS = 6_000L
+        private const val BIND_TIMEOUT_MANUAL_MS = 10_000L
         private const val USER_SERVICE_SUFFIX = "controller_uhid"
     }
 
@@ -121,7 +122,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
     private var useHidShellMouse = false
 
     @Volatile
-    private var uhidService: IControllerUhidService? = null
+    private var uhidTransport: UhidTransport? = null
 
     @Volatile
     private var mouseMoveLogCount = 0
@@ -279,18 +280,64 @@ class ControllerInputDispatcher(private val appContext: Context) {
             errorMessage: String?,
             screenRestored: Boolean
         ) {
-            val wasActive = touchLockActiveInternal
-            if (wasActive) {
-                Logger.log(
-                    "TouchLock",
-                    "Kunci sentuh dilepas oleh UserService: alasan=${releaseReason ?: "-"} | pulih=$screenRestored" +
-                        if (!errorMessage.isNullOrBlank()) " | err=$errorMessage" else ""
+            handleRemoteTouchLockCompleted("UserService", releaseReason, errorMessage, screenRestored)
+        }
+    }
+
+    private val helperTouchLockCallbacks = object : UhidCoreEngine.TouchLockCallbacks {
+        override fun onTouchBatch(
+            rawEventsDelta: Int,
+            synFramesDelta: Int,
+            slots: IntArray,
+            trackingIds: IntArray,
+            posX: IntArray,
+            posY: IntArray,
+            fingerActions: IntArray,
+            elapsedMs: Long
+        ): Boolean {
+            if (!touchLockActiveInternal) return false
+            val procSession = touchLockProcessorSessionId
+            synchronized(touchBatchLock) {
+                if (!touchLockActiveInternal) return false
+                systemTouchLockProcessor.processRawTouchBatch(
+                    sessionId = procSession,
+                    slotsArr = slots,
+                    trackingIds = trackingIds,
+                    posX = posX,
+                    posY = posY,
+                    actions = fingerActions
                 )
-                scope.launch(ioDispatcher) {
-                    if (touchLockActiveInternal) {
-                        stopSystemTouchLockOnIo(callUserServiceStop = false)
-                        updateActiveInputModeLabelLocked()
-                    }
+            }
+            return true
+        }
+
+        override fun onTouchLockCompleted(
+            success: Boolean,
+            releaseReason: String,
+            errorMessage: String,
+            screenRestored: Boolean
+        ) {
+            handleRemoteTouchLockCompleted("Helper", releaseReason, errorMessage, screenRestored)
+        }
+    }
+
+    private fun handleRemoteTouchLockCompleted(
+        sourceName: String,
+        releaseReason: String?,
+        errorMessage: String?,
+        screenRestored: Boolean
+    ) {
+        val wasActive = touchLockActiveInternal
+        if (wasActive) {
+            Logger.log(
+                "TouchLock",
+                "Kunci sentuh dilepas oleh $sourceName: alasan=${releaseReason ?: "-"} | pulih=$screenRestored" +
+                    if (!errorMessage.isNullOrBlank()) " | err=$errorMessage" else ""
+            )
+            scope.launch(ioDispatcher) {
+                if (touchLockActiveInternal) {
+                    stopSystemTouchLockOnIo(callRemoteStop = false)
+                    updateActiveInputModeLabelLocked()
                 }
             }
         }
@@ -404,7 +451,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
             return
         }
 
-        if (uhidService == null) {
+        if (uhidTransport == null) {
             ControllerStateController.setInputModeLabel("Menyiapkan UHID...")
         } else {
             updateActiveInputModeLabelLocked()
@@ -423,6 +470,22 @@ class ControllerInputDispatcher(private val appContext: Context) {
         scheduleLifecycleSync()
     }
 
+    fun onConnectionPreferenceChanged() {
+        scope.launch(ioDispatcher) {
+            uhidLifecycleMutex.withLock {
+                stopSystemTouchLockOnIo(callRemoteStop = true, reason = "connection_mode_changed")
+                fallbackGeteventActiveInternal = false
+                geteventDiagMonitor.stop()
+                unbindUhidServiceLockedInternal()
+                synchronized(stateLock) {
+                    keyboardOpenAttemptedForSession = false
+                    mouseOpenAttemptedForSession = false
+                }
+            }
+            syncUhidLifecycleOnIo()
+        }
+    }
+
     private fun scheduleLifecycleSync() {
         scope.launch(ioDispatcher) {
             syncUhidLifecycleOnIo()
@@ -437,10 +500,10 @@ class ControllerInputDispatcher(private val appContext: Context) {
             if (!wantController && !wantMouse) {
                 touchRoutingJob?.cancel()
                 touchRoutingJob = null
-                stopSystemTouchLockOnIo(callUserServiceStop = true, reason = "no_active_session")
+                stopSystemTouchLockOnIo(callRemoteStop = true, reason = "no_active_session")
                 fallbackGeteventActiveInternal = false
                 geteventDiagMonitor.stop()
-                unbindUhidServiceInternal()
+                unbindUhidServiceLockedInternal()
                 return
             }
 
@@ -449,7 +512,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
                     useUhid = false
                 }
                 if (useUhidMouse || useHidShellMouse) {
-                    stopSystemTouchLockOnIo(callUserServiceStop = true, reason = "shizuku_unavailable")
+                    stopSystemTouchLockOnIo(callRemoteStop = true, reason = "shizuku_unavailable")
                     fallbackGeteventActiveInternal = false
                     geteventDiagMonitor.stop()
                     hidShellFallback.stop()
@@ -461,8 +524,8 @@ class ControllerInputDispatcher(private val appContext: Context) {
                     }
                     ControllerStateController.setUhidMouseActive(false)
                 }
-                if (uhidService != null) {
-                    unbindUhidServiceInternal()
+                if (uhidTransport != null) {
+                    unbindUhidServiceLockedInternal()
                 }
                 if (wantController) {
                     ControllerStateController.setInputModeLabel("Aktif (Inject Cadangan)")
@@ -472,23 +535,21 @@ class ControllerInputDispatcher(private val appContext: Context) {
 
             if (!wantController && useUhid) {
                 useUhid = false
-                val service = uhidService
-                if (service != null) {
+                val transport = uhidTransport
+                if (transport != null) {
                     try {
-                        service.sendKeyReport(0, ByteArray(0))
+                        transport.sendKeyReport(0, ByteArray(0))
                     } catch (_: Throwable) {}
-                    try {
-                        service.closeKeyboard()
-                    } catch (_: Throwable) {}
+                    transport.closeKeyboard()
                 }
             }
 
             if (!wantMouse && (useUhidMouse || useHidShellMouse)) {
-                stopSystemTouchLockOnIo(callUserServiceStop = true, reason = "system_mouse_inactive")
+                stopSystemTouchLockOnIo(callRemoteStop = true, reason = "system_mouse_inactive")
                 fallbackGeteventActiveInternal = false
                 geteventDiagMonitor.stop()
                 hidShellFallback.stop()
-                val service = uhidService
+                val transport = uhidTransport
                 synchronized(stateLock) {
                     useUhidMouse = false
                     useHidShellMouse = false
@@ -496,44 +557,35 @@ class ControllerInputDispatcher(private val appContext: Context) {
                     resetMouseMotionStateLocked()
                 }
                 ControllerStateController.setUhidMouseActive(false)
-                if (service != null) {
+                if (transport != null) {
                     try {
-                        service.sendMouseReport(controllerMouseButtonsMask, 0, 0, 0)
+                        transport.sendMouseReport(controllerMouseButtonsMask, 0, 0, 0)
                     } catch (_: Throwable) {}
-                    try {
-                        service.closeMouse()
-                    } catch (_: Throwable) {}
+                    transport.closeMouse()
                 }
             }
 
-            val needBindService =
+            val needConnect =
                 (wantController && !useUhid && !keyboardOpenAttemptedForSession) ||
                     (wantMouse && !useUhidMouse && !mouseOpenAttemptedForSession)
 
-            if (needBindService) {
-                val existingAlive = uhidService?.let { existing ->
-                    try {
-                        existing.asBinder().isBinderAlive && existing.asBinder().pingBinder()
-                    } catch (_: Throwable) {
-                        false
-                    }
-                } == true
-
+            if (needConnect) {
+                val existingAlive = uhidTransport?.isAlive() == true
                 if (!existingAlive) {
-                    val bound = bindUhidServiceWithTimeout()
+                    val connected = connectUhidTransportWithPreference()
                     val stillWantController = isControllerActive && !isSessionSuspendedForEdit
                     val stillWantMouse = isSystemMouseActive && !isSessionSuspendedForEdit
                     if (!stillWantController && !stillWantMouse) {
-                        unbindUhidServiceInternal()
+                        unbindUhidServiceLockedInternal()
                         return
                     }
-                    if (bound == null) {
+                    if (connected == null) {
                         if (stillWantController) {
                             keyboardOpenAttemptedForSession = true
                         }
                         if (stillWantMouse && !useUhidMouse) {
                             mouseOpenAttemptedForSession = true
-                            val hidStarted = hidShellFallback.start(ControllerUhidUserService.MOUSE_REPORT_DESCRIPTOR)
+                            val hidStarted = hidShellFallback.start(UhidCoreEngine.MOUSE_REPORT_DESCRIPTOR)
                             if (!isSystemMouseActive || isSessionSuspendedForEdit) {
                                 hidShellFallback.stop()
                                 return
@@ -546,7 +598,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
                             if (hidStarted) {
                                 Logger.log(
                                     "Controller",
-                                    "UserService gagal/timeout; mouse virtual aktif lewat cadangan /system/bin/hid (mode kamera relatif)."
+                                    "UHID UserService/Helper gagal; mouse virtual aktif lewat cadangan /system/bin/hid (mode kamera relatif)."
                                 )
                                 scope.launch(ioDispatcher) {
                                     delay(350L)
@@ -558,7 +610,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
                                 geteventDiagMonitor.stop()
                                 Logger.log(
                                     "Controller",
-                                    "UHID gagal: UserService timeout dan cadangan /system/bin/hid gagal."
+                                    "UHID gagal: UserService/Helper gagal dan cadangan /system/bin/hid gagal."
                                 )
                             }
                         }
@@ -568,11 +620,11 @@ class ControllerInputDispatcher(private val appContext: Context) {
                 }
             }
 
-            val bound = uhidService
+            val bound = uhidTransport
             val finalWantController = isControllerActive && !isSessionSuspendedForEdit
             val finalWantMouse = isSystemMouseActive && !isSessionSuspendedForEdit
             if (!finalWantController && !finalWantMouse) {
-                unbindUhidServiceInternal()
+                unbindUhidServiceLockedInternal()
                 return
             }
 
@@ -597,7 +649,10 @@ class ControllerInputDispatcher(private val appContext: Context) {
                     if (kbdOpened) {
                         kbdNewlyOpened = true
                         openedAnyNewDevice = true
-                        Logger.log("Controller", "Perangkat keyboard virtual UHID aktif via Shizuku UserService.")
+                        Logger.log(
+                            "Controller",
+                            "Perangkat keyboard virtual UHID aktif via ${methodLabel(bound.method)}."
+                        )
                         syncPressedKeyboardStateLocked()
                     } else {
                         Logger.log(
@@ -606,9 +661,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
                         )
                     }
                 } else if (kbdOpened) {
-                    try {
-                        bound.closeKeyboard()
-                    } catch (_: Throwable) {}
+                    bound.closeKeyboard()
                 }
             }
 
@@ -632,30 +685,20 @@ class ControllerInputDispatcher(private val appContext: Context) {
                 } else {
                     ""
                 }
-                val mouseDiag = if (bound != null) {
-                    try {
-                        bound.mouseDebugInfo
-                    } catch (t: Throwable) {
-                        "getMouseDebugInfo error: ${t.javaClass.simpleName}: ${t.message}"
-                    }
-                } else {
-                    "bound=null"
-                }
+                val mouseDiag = bound?.getMouseDebugInfo() ?: "bound=null"
                 Logger.log(
                     "Controller",
-                    "Tahap 3/4: buka /dev/uhid mouse -> mouse=$mouseOpened (err=${mouseErr.ifBlank { "none" }}) | $mouseDiag"
+                    "Tahap 3/4: buka /dev/uhid mouse (${bound?.let { methodLabel(it.method) } ?: "none"}) -> mouse=$mouseOpened (err=${mouseErr.ifBlank { "none" }}) | $mouseDiag"
                 )
 
                 if (!isSystemMouseActive || isSessionSuspendedForEdit) {
                     if (mouseOpened && bound != null) {
-                        try {
-                            bound.closeMouse()
-                        } catch (_: Throwable) {}
+                        bound.closeMouse()
                     }
                 } else {
                     var hidStarted = false
                     if (!mouseOpened) {
-                        hidStarted = hidShellFallback.start(ControllerUhidUserService.MOUSE_REPORT_DESCRIPTOR)
+                        hidStarted = hidShellFallback.start(UhidCoreEngine.MOUSE_REPORT_DESCRIPTOR)
                     }
                     if (!isSystemMouseActive || isSessionSuspendedForEdit) {
                         if (hidStarted) hidShellFallback.stop()
@@ -665,12 +708,12 @@ class ControllerInputDispatcher(private val appContext: Context) {
                             useUhidMouse = mouseOpened || useHidShellMouse
                         }
                         ControllerStateController.setUhidMouseActive(useUhidMouse)
-                        if (mouseOpened) {
+                        if (mouseOpened && bound != null) {
                             mouseNewlyOpened = true
                             openedAnyNewDevice = true
                             Logger.log(
                                 "Controller",
-                                "Perangkat mouse virtual UHID aktif via Shizuku UserService (mode kamera relatif)."
+                                "Perangkat mouse virtual UHID aktif via ${methodLabel(bound.method)} (mode kamera relatif)."
                             )
                         } else if (useHidShellMouse) {
                             openedAnyNewDevice = true
@@ -690,24 +733,24 @@ class ControllerInputDispatcher(private val appContext: Context) {
                 }
             }
 
-            if (!useUhid && !useUhidMouse && uhidService != null) {
+            if (!useUhid && !useUhidMouse && uhidTransport != null) {
                 if (useHidShellMouse) {
                     unbindUhidServiceInternalPreserveHidShell()
                 } else {
-                    unbindUhidServiceInternal()
+                    unbindUhidServiceLockedInternal()
                 }
-            } else if (!useUhid && useHidShellMouse && uhidService != null) {
+            } else if (!useUhid && useHidShellMouse && uhidTransport != null) {
                 unbindUhidServiceInternalPreserveHidShell()
             }
 
             updateActiveInputModeLabelLocked()
 
             if (openedAnyNewDevice && (kbdNewlyOpened || mouseNewlyOpened || useHidShellMouse)) {
-                val diagService = if (kbdNewlyOpened || mouseNewlyOpened) bound else null
+                val diagTransport = if (kbdNewlyOpened || mouseNewlyOpened) bound else null
                 scope.launch(ioDispatcher) {
                     delay(350L)
                     if (!isSessionSuspendedForEdit && (isControllerActive || isSystemMouseActive)) {
-                        logInputDevicesDiagnostics(diagService)
+                        logInputDevicesDiagnostics(diagTransport)
                     }
                 }
             }
@@ -718,12 +761,10 @@ class ControllerInputDispatcher(private val appContext: Context) {
         stopTouchLockImmediateSignals("shake_stop")
         fallbackGeteventActiveInternal = false
         geteventDiagMonitor.requestStopSignal()
-        val service = uhidService
-        if (service != null) {
+        val transport = uhidTransport
+        if (transport != null) {
             Thread({
-                try {
-                    service.stopSystemTouchLock("shake_stop")
-                } catch (_: Throwable) {}
+                transport.stopSystemTouchLock("shake_stop")
             }, "TouchLockShakeRelease").apply {
                 isDaemon = true
                 start()
@@ -738,12 +779,10 @@ class ControllerInputDispatcher(private val appContext: Context) {
         stopTouchLockImmediateSignals("pointer_stopped")
         fallbackGeteventActiveInternal = false
         geteventDiagMonitor.requestStopSignal()
-        val service = uhidService
-        if (wasActive && service != null) {
+        val transport = uhidTransport
+        if (wasActive && transport != null) {
             Thread({
-                try {
-                    service.stopSystemTouchLock("pointer_stopped")
-                } catch (_: Throwable) {}
+                transport.stopSystemTouchLock("pointer_stopped")
             }, "TouchLockPointerStopRelease").apply {
                 isDaemon = true
                 start()
@@ -798,7 +837,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
             }.collect { (systemUhidEligible, pointerRunning, lockSettingOn) ->
                 if (isSessionSuspendedForEdit || !isSystemMouseActive || !useUhidMouse || !systemUhidEligible) {
                     if (touchLockActiveInternal) {
-                        stopSystemTouchLockOnIo(callUserServiceStop = true, reason = "routing_inactive")
+                        stopSystemTouchLockOnIo(callRemoteStop = true, reason = "routing_inactive")
                     }
                     if (fallbackGeteventActiveInternal) {
                         fallbackGeteventActiveInternal = false
@@ -808,15 +847,15 @@ class ControllerInputDispatcher(private val appContext: Context) {
                     return@collect
                 }
 
-                val service = uhidService
-                val wantTouchLock = lockSettingOn && pointerRunning && (service != null) && !useHidShellMouse
+                val transport = uhidTransport
+                val wantTouchLock = lockSettingOn && pointerRunning && (transport != null) && !useHidShellMouse
                 if (wantTouchLock) {
                     if (fallbackGeteventActiveInternal) {
                         fallbackGeteventActiveInternal = false
                         geteventDiagMonitor.stop()
                     }
                     if (!touchLockActiveInternal) {
-                        val started = startSystemTouchLockOnIo(service!!)
+                        val started = startSystemTouchLockOnIo(transport!!)
                         if (!started && isSystemMouseActive && !isSessionSuspendedForEdit && !fallbackGeteventActiveInternal) {
                             fallbackGeteventActiveInternal = true
                             geteventDiagMonitor.start()
@@ -830,7 +869,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
                             !pointerRunning -> "pointer_stopped"
                             else -> "uhid_unavailable"
                         }
-                        stopSystemTouchLockOnIo(callUserServiceStop = true, reason = stopReason)
+                        stopSystemTouchLockOnIo(callRemoteStop = true, reason = stopReason)
                     }
                     val wantFallbackGetevent = !lockSettingOn && pointerRunning
                     if (wantFallbackGetevent && !fallbackGeteventActiveInternal) {
@@ -846,27 +885,25 @@ class ControllerInputDispatcher(private val appContext: Context) {
         }
     }
 
-    private fun startSystemTouchLockOnIo(service: IControllerUhidService): Boolean {
+    private fun startSystemTouchLockOnIo(transport: UhidTransport): Boolean {
         val localSessionId = ++touchLockSessionId
         val started = try {
-            service.startSystemTouchLock(clientBinderToken, systemTouchLockCallback)
+            transport.startSystemTouchLock(clientBinderToken, systemTouchLockCallback)
         } catch (t: Throwable) {
-            Logger.log("TouchLock", "Gagal startSystemTouchLock: ${t.message}")
+            Logger.log("TouchLock", "Gagal startSystemTouchLock (${methodLabel(transport.method)}): ${t.message}")
             false
         }
         if (!started || !isSystemMouseActive || isSessionSuspendedForEdit || localSessionId != touchLockSessionId) {
             if (started) {
-                try {
-                    service.stopSystemTouchLock("cancelled_during_start")
-                } catch (_: Throwable) {}
+                transport.stopSystemTouchLock("cancelled_during_start")
             }
-            val err = readLastErrorSafe(service, "Gagal mengaktifkan kunci sentuh EVIOCGRAB")
+            val err = readLastErrorSafe(transport, "Gagal mengaktifkan kunci sentuh EVIOCGRAB")
             Logger.log("TouchLock", "Kunci sentuh gagal diaktifkan ($err); memakai jalur getevent standar.")
             return false
         }
 
         val absRange = try {
-            service.systemTouchLockAbsRange
+            transport.getSystemTouchLockAbsRange()
         } catch (_: Throwable) {
             null
         }
@@ -879,7 +916,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
         touchLockHeartbeatJob = scope.launch(ioDispatcher) {
             while (isActive && touchLockActiveInternal && localSessionId == touchLockSessionId) {
                 try {
-                    uhidService?.sendSystemTouchLockHeartbeat()
+                    uhidTransport?.sendSystemTouchLockHeartbeat()
                 } catch (_: Throwable) {
                     break
                 }
@@ -889,7 +926,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
 
         Logger.log(
             "TouchLock",
-            "Kunci sentuh sistem AKTIF (JNI EVIOCGRAB, tanpa TouchZone) | " +
+            "Kunci sentuh sistem AKTIF via ${methodLabel(transport.method)} (JNI EVIOCGRAB, tanpa TouchZone) | " +
                 "fwdKb=${ControllerConfigStore.systemTouchLockForwardKeyboard.value} | " +
                 "fwdTepi=${ControllerConfigStore.systemTouchLockForwardEdges.value}(${ControllerConfigStore.systemTouchLockEdgeWidthDp.value}dp) | " +
                 systemTouchLockProcessor.getRawRangeSummary()
@@ -898,14 +935,14 @@ class ControllerInputDispatcher(private val appContext: Context) {
     }
 
     private fun stopSystemTouchLockOnIo(
-        callUserServiceStop: Boolean,
+        callRemoteStop: Boolean,
         reason: String = "stopped"
     ) {
         val wasActive = touchLockActiveInternal
         stopTouchLockImmediateSignals(reason)
-        if (callUserServiceStop) {
+        if (callRemoteStop) {
             try {
-                uhidService?.stopSystemTouchLock(reason)
+                uhidTransport?.stopSystemTouchLock(reason)
             } catch (_: Throwable) {}
         }
         if (wasActive) {
@@ -1328,19 +1365,19 @@ class ControllerInputDispatcher(private val appContext: Context) {
     }
 
     private fun releaseKeyboardAndControllerMouseOnIo() {
-        val service = uhidService
-        if (useUhid && service != null) {
+        val transport = uhidTransport
+        if (useUhid && transport != null) {
             try {
-                service.sendKeyReport(0, ByteArray(0))
+                transport.sendKeyReport(0, ByteArray(0))
             } catch (_: Throwable) {}
         }
         if (useUhidMouse) {
             val mask = synchronized(stateLock) { controllerMouseButtonsMask or touchZoneMouseButtonsMask }
             if (useHidShellMouse) {
                 hidShellFallback.sendReport(mask, 0, 0, 0)
-            } else if (service != null) {
+            } else if (transport != null) {
                 try {
-                    service.sendMouseReport(mask, 0, 0, 0)
+                    transport.sendMouseReport(mask, 0, 0, 0)
                 } catch (_: Throwable) {}
             }
         }
@@ -1390,18 +1427,18 @@ class ControllerInputDispatcher(private val appContext: Context) {
     }
 
     private fun releaseAllKeyboardAndMouseInputsOnIo() {
-        val service = uhidService
-        if (useUhid && service != null) {
+        val transport = uhidTransport
+        if (useUhid && transport != null) {
             try {
-                service.sendKeyReport(0, ByteArray(0))
+                transport.sendKeyReport(0, ByteArray(0))
             } catch (_: Throwable) {}
         }
         if (useUhidMouse) {
             if (useHidShellMouse) {
                 hidShellFallback.sendReport(0, 0, 0, 0)
-            } else if (service != null) {
+            } else if (transport != null) {
                 try {
-                    service.sendMouseReport(0, 0, 0, 0)
+                    transport.sendMouseReport(0, 0, 0, 0)
                 } catch (_: Throwable) {}
             }
         }
@@ -1447,10 +1484,10 @@ class ControllerInputDispatcher(private val appContext: Context) {
             return false
         }
 
-        val service = uhidService ?: return false
+        val transport = uhidTransport ?: return false
 
         val sent = try {
-            service.sendMouseReport(buttonsMask, dx, dy, wheel)
+            transport.sendMouseReport(buttonsMask, dx, dy, wheel)
         } catch (t: Throwable) {
             Logger.log(
                 "Controller",
@@ -1469,7 +1506,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
             return true
         }
 
-        val err = readLastErrorSafe(service, "")
+        val err = readLastErrorSafe(transport, "")
         if (err.isNotBlank()) {
             Logger.log("Controller", "Mouse UHID error ($err); beralih ke metode mouse standar.")
         }
@@ -1522,13 +1559,21 @@ class ControllerInputDispatcher(private val appContext: Context) {
         ControllerStateController.setInputModeLabel(label)
     }
 
-    private fun readLastErrorSafe(service: IControllerUhidService, fallback: String): String {
+    private fun readLastErrorSafe(transport: UhidTransport, fallback: String): String {
         val err = try {
-            service.lastError
+            transport.getLastError()
         } catch (_: Throwable) {
             ""
         }
         return err.ifBlank { fallback }
+    }
+
+    private fun methodLabel(method: UhidActiveMethod): String {
+        return when (method) {
+            UhidActiveMethod.USER_SERVICE -> "UserService"
+            UhidActiveMethod.HELPER -> "Helper"
+            UhidActiveMethod.NONE -> "Tidak aktif"
+        }
     }
 
     private fun syncPressedKeyboardStateLocked() {
@@ -1589,10 +1634,10 @@ class ControllerInputDispatcher(private val appContext: Context) {
             }
         }
 
-        val service = uhidService
-        if (useUhid && service != null) {
+        val transport = uhidTransport
+        if (useUhid && transport != null) {
             val sent = try {
-                service.sendKeyReport(hidModifierMask, hidUsages.toByteArray())
+                transport.sendKeyReport(hidModifierMask, hidUsages.toByteArray())
             } catch (t: Throwable) {
                 Logger.log(
                     "Controller",
@@ -1605,7 +1650,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
             }
 
             val err = try {
-                service.lastError
+                transport.getLastError()
             } catch (_: Throwable) {
                 ""
             }
@@ -1797,20 +1842,94 @@ class ControllerInputDispatcher(private val appContext: Context) {
         }
     }
 
-    private suspend fun bindUhidServiceWithTimeout(): IControllerUhidService? {
-        uhidService?.let { existing ->
-            val alive = try {
-                existing.asBinder().isBinderAlive && existing.asBinder().pingBinder()
-            } catch (_: Throwable) {
-                false
-            }
-            if (alive) {
-                Logger.log("Controller", "Tahap 2/4: memakai UserService yang sudah tersambung (binderAlive=true)")
+    private suspend fun connectUhidTransportWithPreference(): UhidTransport? {
+        uhidTransport?.let { existing ->
+            if (existing.isAlive()) {
+                Logger.log("Controller", "Tahap 2/4: memakai ${methodLabel(existing.method)} yang sudah tersambung")
+                ControllerStateController.setActiveUhidMethod(existing.method)
                 return existing
             }
-            uhidService = null
+            unbindUhidServiceLockedInternal()
         }
 
+        val pref = ControllerConfigStore.uhidConnectionPreference.value
+        val remembered = ControllerConfigStore.rememberedUhidAutoMethod.value
+
+        val connected: UhidTransport? = when (pref) {
+            UhidConnectionPreference.USER_SERVICE -> {
+                bindUserServiceTransportWithTimeout(BIND_TIMEOUT_MANUAL_MS)
+            }
+
+            UhidConnectionPreference.HELPER -> {
+                startHelperTransport()
+            }
+
+            UhidConnectionPreference.AUTO -> {
+                when (remembered) {
+                    UhidActiveMethod.HELPER -> {
+                        Logger.log("Controller", "Metode koneksi Otomatis: langsung memakai Helper (tersimpan).")
+                        startHelperTransport() ?: run {
+                            Logger.log("Controller", "Helper tersimpan gagal; mencoba UserService (batas 6 detik)...")
+                            bindUserServiceTransportWithTimeout(BIND_TIMEOUT_AUTO_MS)?.also {
+                                ControllerConfigStore.setRememberedUhidAutoMethod(appContext, UhidActiveMethod.USER_SERVICE)
+                            }
+                        }
+                    }
+
+                    UhidActiveMethod.USER_SERVICE -> {
+                        Logger.log("Controller", "Metode koneksi Otomatis: mencoba UserService tersimpan (batas 6 detik)...")
+                        bindUserServiceTransportWithTimeout(BIND_TIMEOUT_AUTO_MS) ?: run {
+                            Logger.log("Controller", "UserService gagal/timeout; beralih ke Helper mode...")
+                            startHelperTransport()?.also {
+                                ControllerConfigStore.setRememberedUhidAutoMethod(appContext, UhidActiveMethod.HELPER)
+                            }
+                        }
+                    }
+
+                    UhidActiveMethod.NONE -> {
+                        Logger.log("Controller", "Metode koneksi Otomatis: mencoba UserService (batas 6 detik)...")
+                        bindUserServiceTransportWithTimeout(BIND_TIMEOUT_AUTO_MS)?.also {
+                            ControllerConfigStore.setRememberedUhidAutoMethod(appContext, UhidActiveMethod.USER_SERVICE)
+                        } ?: run {
+                            Logger.log("Controller", "UserService gagal/timeout dalam 6 detik; beralih ke Helper mode...")
+                            startHelperTransport()?.also {
+                                ControllerConfigStore.setRememberedUhidAutoMethod(appContext, UhidActiveMethod.HELPER)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        uhidTransport = connected
+        if (connected != null) {
+            ControllerStateController.setActiveUhidMethod(connected.method)
+            Logger.log("Controller", "Koneksi UHID: ${methodLabel(connected.method)}")
+        } else {
+            ControllerStateController.setActiveUhidMethod(UhidActiveMethod.NONE)
+        }
+        return connected
+    }
+
+    private fun startHelperTransport(): HelperUhidTransport? {
+        val client = UhidHelperClient(
+            appContext = appContext,
+            onTouchLockCallbacks = helperTouchLockCallbacks,
+            onProcessDied = { reason ->
+                handleTransportDisconnected("Helper", reason)
+            }
+        )
+        if (!client.start()) {
+            return null
+        }
+        if ((!isControllerActive && !isSystemMouseActive) || isSessionSuspendedForEdit) {
+            client.close(sendShutdown = true)
+            return null
+        }
+        return HelperUhidTransport(client)
+    }
+
+    private suspend fun bindUserServiceTransportWithTimeout(timeoutMs: Long): UserServiceUhidTransport? {
         // Bersihkan binding lama yang mungkin tertinggal sebelum memanggil bindUserService baru
         val staleArgs = userServiceArgs
         val staleConn = serviceConnection
@@ -1865,7 +1984,6 @@ class ControllerInputDispatcher(private val appContext: Context) {
                     } catch (_: Throwable) {}
                     return
                 }
-                uhidService = stub
                 if (!deferred.isCompleted) {
                     deferred.complete(stub)
                 }
@@ -1873,33 +1991,13 @@ class ControllerInputDispatcher(private val appContext: Context) {
 
             override fun onServiceDisconnected(name: ComponentName?) {
                 val elapsedMs = (SystemClock.uptimeMillis() - bindStartMs).coerceAtLeast(0L)
-                Logger.log(
-                    "Controller",
-                    "UserService onServiceDisconnected (${elapsedMs}ms) | name=${name?.flattenToShortString() ?: "null"}"
-                )
-                uhidService = null
                 if (!deferred.isCompleted) {
                     deferred.complete(null)
                 }
-                stopTouchLockImmediateSignals("user_service_disconnected")
-                fallbackGeteventActiveInternal = false
-                geteventDiagMonitor.requestStopSignal()
-                val hadAnyUhid = useUhid || useUhidMouse
-                synchronized(stateLock) {
-                    useUhid = false
-                    useUhidMouse = false
-                    resetMouseMotionStateLocked()
-                }
-                ControllerStateController.setUhidMouseActive(false)
-                if (hadAnyUhid) {
-                    releaseControllerOnlyInputs()
-                }
-                if (isControllerActive && hadAnyUhid) {
-                    ControllerStateController.setInputModeLabel("Aktif (Inject Cadangan)")
-                    Logger.log("Controller", "Koneksi UHID UserService terputus; semua tuas dilepas & beralih ke cadangan injectInputEvent.")
-                } else if (hadAnyUhid) {
-                    Logger.log("Controller", "Koneksi UHID UserService terputus; Mouse UHID dinonaktifkan.")
-                }
+                handleTransportDisconnected(
+                    "UserService",
+                    "onServiceDisconnected (${elapsedMs}ms) name=${name?.flattenToShortString() ?: "null"}"
+                )
             }
 
             override fun onBindingDied(name: ComponentName?) {
@@ -1908,10 +2006,13 @@ class ControllerInputDispatcher(private val appContext: Context) {
                     "Controller",
                     "UserService onBindingDied (${elapsedMs}ms) | name=${name?.flattenToShortString() ?: "null"}"
                 )
-                uhidService = null
                 if (!deferred.isCompleted) {
                     deferred.complete(null)
                 }
+                handleTransportDisconnected(
+                    "UserService",
+                    "onBindingDied (${elapsedMs}ms) name=${name?.flattenToShortString() ?: "null"}"
+                )
             }
 
             override fun onNullBinding(name: ComponentName?) {
@@ -1920,7 +2021,6 @@ class ControllerInputDispatcher(private val appContext: Context) {
                     "Controller",
                     "UserService onNullBinding (${elapsedMs}ms) | name=${name?.flattenToShortString() ?: "null"}"
                 )
-                uhidService = null
                 if (!deferred.isCompleted) {
                     deferred.complete(null)
                 }
@@ -1943,7 +2043,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
             "Tahap 1/4: bindUserService dipanggil | component=${component.flattenToShortString()} | " +
                 "suffix=$USER_SERVICE_SUFFIX | version=$serviceVersion | debuggable=${BuildConfig.DEBUG} | " +
                 "shizukuPing=$shizukuPing | shizukuPerm=$shizukuPerm | shizukuVer=$shizukuVer | " +
-                "thread=${Thread.currentThread().name} | isMainThread=$isMainThread"
+                "timeout=${timeoutMs}ms | thread=${Thread.currentThread().name} | isMainThread=$isMainThread"
         )
 
         try {
@@ -1960,7 +2060,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
             return null
         }
 
-        val bound = withTimeoutOrNull(BIND_TIMEOUT_MS) {
+        val bound = withTimeoutOrNull(timeoutMs) {
             deferred.await()
         }
         if (bound == null) {
@@ -1971,7 +2071,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
             } catch (_: Throwable) { false }
             Logger.log(
                 "Controller",
-                "Tahap 2/4 GAGAL: timeout menunggu onServiceConnected (${elapsedMs}ms / batas=${BIND_TIMEOUT_MS}ms) | " +
+                "Tahap 2/4 GAGAL: timeout menunggu onServiceConnected (${elapsedMs}ms / batas=${timeoutMs}ms) | " +
                     "shizukuPing=$pingAfter | shizukuPerm=$permAfter"
             )
             if (serviceConnection === connRef) {
@@ -1983,42 +2083,71 @@ class ControllerInputDispatcher(private val appContext: Context) {
                 Shizuku.unbindUserService(args, connRef, false)
             } catch (_: Throwable) {}
             dumpUserServiceTimeoutLogcat()
+            return null
         }
-        return bound
+
+        if ((!isControllerActive && !isSystemMouseActive) || isSessionSuspendedForEdit) {
+            try {
+                Shizuku.unbindUserService(args, connRef, true)
+            } catch (_: Throwable) {}
+            userServiceArgs = null
+            serviceConnection = null
+            bindDeferred = null
+            return null
+        }
+
+        return UserServiceUhidTransport(bound, args, connRef)
+    }
+
+    private fun handleTransportDisconnected(sourceName: String, reason: String) {
+        val hadAnyUhid = useUhid || useUhidMouse
+        val hadTransport = uhidTransport != null
+        uhidTransport = null
+        ControllerStateController.setActiveUhidMethod(UhidActiveMethod.NONE)
+        stopTouchLockImmediateSignals("${sourceName.lowercase()}_disconnected")
+        fallbackGeteventActiveInternal = false
+        geteventDiagMonitor.requestStopSignal()
+        synchronized(stateLock) {
+            useUhid = false
+            useUhidMouse = false
+            resetMouseMotionStateLocked()
+        }
+        ControllerStateController.setUhidMouseActive(false)
+        if (hadAnyUhid) {
+            releaseControllerOnlyInputs()
+        }
+        if (hadTransport || hadAnyUhid) {
+            Logger.log("Controller", "Koneksi UHID $sourceName terputus ($reason)")
+        }
+        if (isControllerActive && hadAnyUhid) {
+            ControllerStateController.setInputModeLabel("Aktif (Inject Cadangan)")
+            Logger.log("Controller", "Koneksi UHID $sourceName terputus; semua tuas dilepas & beralih ke cadangan injectInputEvent.")
+        } else if (hadAnyUhid) {
+            Logger.log("Controller", "Koneksi UHID $sourceName terputus; Mouse UHID dinonaktifkan.")
+        }
     }
 
     private fun unbindUhidServiceInternalPreserveHidShell() {
-        val service = uhidService
-        uhidService = null
-        if (service != null) {
-            try {
-                service.closeKeyboard()
-            } catch (_: Throwable) {}
-            try {
-                service.closeMouse()
-            } catch (_: Throwable) {}
-        }
-
-        val args = userServiceArgs
-        val conn = serviceConnection
+        val transport = uhidTransport
+        uhidTransport = null
         userServiceArgs = null
         serviceConnection = null
         bindDeferred = null
-
-        if (args != null && conn != null) {
-            try {
-                Shizuku.unbindUserService(args, conn, true)
-            } catch (_: Throwable) {}
-        }
+        ControllerStateController.setActiveUhidMethod(UhidActiveMethod.NONE)
+        transport?.close(preserveHidShellIfAny = true)
     }
 
-    private fun unbindUhidServiceInternal() {
+    private fun unbindUhidServiceLockedInternal() {
         stopTouchLockImmediateSignals("unbind_uhid")
         fallbackGeteventActiveInternal = false
         geteventDiagMonitor.stop()
         hidShellFallback.stop()
-        val service = uhidService
-        uhidService = null
+        val transport = uhidTransport
+        uhidTransport = null
+        userServiceArgs = null
+        serviceConnection = null
+        bindDeferred = null
+        ControllerStateController.setActiveUhidMethod(UhidActiveMethod.NONE)
         synchronized(stateLock) {
             useUhid = false
             useUhidMouse = false
@@ -2026,29 +2155,7 @@ class ControllerInputDispatcher(private val appContext: Context) {
             resetMouseMotionStateLocked()
         }
         ControllerStateController.setUhidMouseActive(false)
-        if (service != null) {
-            try {
-                service.stopSystemTouchLock("unbind_uhid")
-            } catch (_: Throwable) {}
-            try {
-                service.closeKeyboard()
-            } catch (_: Throwable) {}
-            try {
-                service.closeMouse()
-            } catch (_: Throwable) {}
-        }
-
-        val args = userServiceArgs
-        val conn = serviceConnection
-        userServiceArgs = null
-        serviceConnection = null
-        bindDeferred = null
-
-        if (args != null && conn != null) {
-            try {
-                Shizuku.unbindUserService(args, conn, true)
-            } catch (_: Throwable) {}
-        }
+        transport?.close()
     }
 
     private fun dumpUserServiceTimeoutLogcat() {
@@ -2079,16 +2186,8 @@ class ControllerInputDispatcher(private val appContext: Context) {
         }
     }
 
-    private fun logInputDevicesDiagnostics(bound: IControllerUhidService?) {
-        val updatedDiag = if (bound != null) {
-            try {
-                bound.mouseDebugInfo
-            } catch (t: Throwable) {
-                "err:${t.message}"
-            }
-        } else {
-            hidShellFallback.getStatusSummary()
-        }
+    private fun logInputDevicesDiagnostics(bound: UhidTransport?) {
+        val updatedDiag = bound?.getMouseDebugInfo() ?: hidShellFallback.getStatusSummary()
         val ids = try {
             InputDevice.getDeviceIds()
         } catch (t: Throwable) {

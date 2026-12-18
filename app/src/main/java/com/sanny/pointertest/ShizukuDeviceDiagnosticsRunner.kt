@@ -121,15 +121,22 @@ object ShizukuDeviceDiagnosticsRunner {
                     )
 
                     val result = executeShellCommand(command, COMMAND_TIMEOUT_MS)
+                    val isStillRunning = result.stillRunning ||
+                        (result.errorMessage?.contains("process hasn't exited", ignoreCase = true) == true)
                     reportBuilder.appendLine()
                     reportBuilder.appendLine("=== [$stepNum/$totalSteps] $command ===")
                     reportBuilder.appendLine(
-                        if (result.timedOut) {
-                            "Exit code: TIMEOUT (>5 detik)${result.exitCode?.let { " | code akhir=$it" } ?: ""} (${result.durationMs} ms)"
-                        } else if (result.errorMessage != null) {
-                            "Exit code: ERROR (${result.errorMessage}) (${result.durationMs} ms)"
-                        } else {
-                            "Exit code: ${result.exitCode ?: "tidak tersedia"} (${result.durationMs} ms)"
+                        when {
+                            result.timedOut && isStillRunning ->
+                                "Exit code: TIMEOUT (>5 detik) | masih berjalan (${result.durationMs} ms)"
+                            result.timedOut ->
+                                "Exit code: TIMEOUT (>5 detik)${result.exitCode?.let { " | code akhir=$it" } ?: ""} (${result.durationMs} ms)"
+                            isStillRunning ->
+                                "Exit code: masih berjalan (${result.durationMs} ms)"
+                            result.errorMessage != null ->
+                                "Exit code: ERROR (${result.errorMessage}) (${result.durationMs} ms)"
+                            else ->
+                                "Exit code: ${result.exitCode ?: "tidak tersedia"} (${result.durationMs} ms)"
                         }
                     )
                     reportBuilder.appendLine("[stdout]")
@@ -147,6 +154,8 @@ object ShizukuDeviceDiagnosticsRunner {
                 )
 
                 val hidResult = executeHidRegisterTest(HID_TEST_WAIT_MS)
+                val hidStillRunning = hidResult.stillRunning ||
+                    (hidResult.launchError?.contains("process hasn't exited", ignoreCase = true) == true)
                 reportBuilder.appendLine()
                 reportBuilder.appendLine("=== [$hidStepNum/$totalSteps] Uji lengkap: /system/bin/hid - ===")
                 reportBuilder.appendLine("JSON register dikirim (${hidResult.descriptorBytesCount} byte descriptor):")
@@ -154,7 +163,7 @@ object ShizukuDeviceDiagnosticsRunner {
                 if (hidResult.writeError != null) {
                     reportBuilder.appendLine("Error tulis stdin: ${hidResult.writeError}")
                 }
-                if (hidResult.launchError != null) {
+                if (hidResult.launchError != null && !hidStillRunning) {
                     reportBuilder.appendLine("Error jalankan proses: ${hidResult.launchError}")
                 }
                 reportBuilder.appendLine(
@@ -163,7 +172,12 @@ object ShizukuDeviceDiagnosticsRunner {
                         else "Proses tetap berjalan hingga 3 detik, lalu stdin & proses ditutup"
                     } (${hidResult.durationMs} ms)"
                 )
-                reportBuilder.appendLine("Exit code: ${hidResult.exitCode?.toString() ?: "tidak tersedia"}")
+                val hidExitText = when {
+                    hidResult.exitCode != null -> hidResult.exitCode.toString()
+                    hidStillRunning -> "masih berjalan"
+                    else -> "tidak tersedia"
+                }
+                reportBuilder.appendLine("Exit code: $hidExitText")
                 reportBuilder.appendLine("[stdout]")
                 reportBuilder.appendLine(hidResult.stdout.ifEmpty { "(kosong)" })
                 reportBuilder.appendLine("[stderr]")
@@ -232,6 +246,7 @@ object ShizukuDeviceDiagnosticsRunner {
         val stderr: String,
         val timedOut: Boolean,
         val durationMs: Long,
+        val stillRunning: Boolean = false,
         val errorMessage: String? = null
     )
 
@@ -260,7 +275,17 @@ object ShizukuDeviceDiagnosticsRunner {
             runCatching { outThread.join(1000L) }
             runCatching { errThread.join(1000L) }
 
-            val exitCode = runCatching { proc.exitValue() }.getOrNull()
+            var exitCode: Int? = null
+            var stillRunning = false
+            try {
+                exitCode = proc.exitValue()
+            } catch (_: IllegalThreadStateException) {
+                stillRunning = true
+            }
+            if (!stillRunning && exitCode == null && runCatching { proc.isAlive }.getOrDefault(false)) {
+                stillRunning = true
+            }
+
             val stdout = synchronized(outBytes) {
                 outBytes.toString(StandardCharsets.UTF_8.name()).trimEnd('\r', '\n')
             }
@@ -273,7 +298,8 @@ object ShizukuDeviceDiagnosticsRunner {
                 stdout = stdout,
                 stderr = stderr,
                 timedOut = !finished,
-                durationMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L)
+                durationMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L),
+                stillRunning = stillRunning
             )
         } catch (t: Throwable) {
             runCatching { outThread?.join(300L) }
@@ -284,13 +310,16 @@ object ShizukuDeviceDiagnosticsRunner {
             val stderr = synchronized(errBytes) {
                 errBytes.toString(StandardCharsets.UTF_8.name()).trimEnd('\r', '\n')
             }
+            val isNotExitedException = t is IllegalThreadStateException ||
+                (t.message?.contains("process hasn't exited", ignoreCase = true) == true)
             CommandResult(
                 exitCode = null,
                 stdout = stdout,
                 stderr = stderr,
                 timedOut = false,
                 durationMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L),
-                errorMessage = "${t.javaClass.simpleName}: ${t.message}"
+                stillRunning = isNotExitedException,
+                errorMessage = if (isNotExitedException) null else "${t.javaClass.simpleName}: ${t.message}"
             )
         } finally {
             if (proc != null) {
@@ -310,6 +339,7 @@ object ShizukuDeviceDiagnosticsRunner {
         val stdout: String,
         val stderr: String,
         val durationMs: Long,
+        val stillRunning: Boolean = false,
         val launchError: String? = null,
         val writeError: String? = null
     )
@@ -359,7 +389,17 @@ object ShizukuDeviceDiagnosticsRunner {
             runCatching { outThread.join(1500L) }
             runCatching { errThread.join(1500L) }
 
-            val exitCode = runCatching { proc.exitValue() }.getOrNull()
+            var exitCode: Int? = null
+            var stillRunning = false
+            try {
+                exitCode = proc.exitValue()
+            } catch (_: IllegalThreadStateException) {
+                stillRunning = true
+            }
+            if (!stillRunning && exitCode == null && runCatching { proc.isAlive }.getOrDefault(false)) {
+                stillRunning = true
+            }
+
             val stdout = synchronized(outBytes) {
                 outBytes.toString(StandardCharsets.UTF_8.name()).trimEnd('\r', '\n')
             }
@@ -375,6 +415,7 @@ object ShizukuDeviceDiagnosticsRunner {
                 stdout = stdout,
                 stderr = stderr,
                 durationMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L),
+                stillRunning = stillRunning,
                 writeError = writeError
             )
         } catch (t: Throwable) {
@@ -386,6 +427,8 @@ object ShizukuDeviceDiagnosticsRunner {
             val stderr = synchronized(errBytes) {
                 errBytes.toString(StandardCharsets.UTF_8.name()).trimEnd('\r', '\n')
             }
+            val isNotExitedException = t is IllegalThreadStateException ||
+                (t.message?.contains("process hasn't exited", ignoreCase = true) == true)
             HidTestResult(
                 registerJsonTrimmed = registerJsonLine.trimEnd(),
                 descriptorBytesCount = descriptor.size,
@@ -394,7 +437,8 @@ object ShizukuDeviceDiagnosticsRunner {
                 stdout = stdout,
                 stderr = stderr,
                 durationMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L),
-                launchError = "${t.javaClass.simpleName}: ${t.message}",
+                stillRunning = isNotExitedException,
+                launchError = if (isNotExitedException) null else "${t.javaClass.simpleName}: ${t.message}",
                 writeError = writeError
             )
         } finally {

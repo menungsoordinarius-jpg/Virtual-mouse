@@ -38,22 +38,10 @@ object TouchGrabNative {
                 errors.add("loadLibrary: ${t.message}")
             }
 
-            // 2. Jalur nativeLibraryDir dari Context (jika tersedia)
+            // 2. Jalur nativeLibraryDir eksplisit atau dari Context (jika tersedia)
             val nativeDir = context?.applicationInfo?.nativeLibraryDir
-            if (!nativeDir.isNullOrBlank()) {
-                val directFile = File(nativeDir, "libtouchgrab.so")
-                if (directFile.exists()) {
-                    try {
-                        System.load(directFile.absolutePath)
-                        loaded = true
-                        loadDetail = "System.load(${directFile.absolutePath})"
-                        return true
-                    } catch (t: Throwable) {
-                        errors.add("nativeDir(${directFile.absolutePath}): ${t.message}")
-                    }
-                } else {
-                    errors.add("nativeDir missing ${directFile.absolutePath}")
-                }
+            if (tryLoadFromNativeDir(nativeDir, errors)) {
+                return true
             }
 
             // 3. Jalur UserService app_process: cari base.apk dari ClassLoader / protectionDomain / CLASSPATH
@@ -153,6 +141,42 @@ object TouchGrabNative {
             }
         } catch (_: Throwable) {
             null
+        }
+    }
+
+    fun ensureLoadedFromNativeLibDir(nativeLibDir: String?): Boolean {
+        if (loaded) return true
+        synchronized(loadLock) {
+            if (loaded) return true
+            val errors = ArrayList<String>()
+            if (tryLoadFromNativeDir(nativeLibDir, errors)) {
+                return true
+            }
+            if (ensureLoaded(null)) {
+                return true
+            }
+            if (errors.isNotEmpty()) {
+                loadDetail = "${errors.joinToString(" | ")} | $loadDetail"
+            }
+            return false
+        }
+    }
+
+    private fun tryLoadFromNativeDir(nativeDir: String?, errors: MutableList<String>): Boolean {
+        if (nativeDir.isNullOrBlank()) return false
+        val directFile = File(nativeDir, "libtouchgrab.so")
+        if (!directFile.exists()) {
+            errors.add("nativeDir missing ${directFile.absolutePath}")
+            return false
+        }
+        return try {
+            System.load(directFile.absolutePath)
+            loaded = true
+            loadDetail = "System.load(${directFile.absolutePath})"
+            true
+        } catch (t: Throwable) {
+            errors.add("nativeDir(${directFile.absolutePath}): ${t.message}")
+            false
         }
     }
 
