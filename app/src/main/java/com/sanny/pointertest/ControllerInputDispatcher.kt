@@ -1997,10 +1997,17 @@ class ControllerInputDispatcher(private val appContext: Context) {
     }
 
     private fun startHelperTransport(): HelperUhidTransport? {
+        var transportRef: HelperUhidTransport? = null
         val client = UhidHelperClient(
             appContext = appContext,
             onTouchLockCallbacks = helperTouchLockCallbacks,
             onProcessDied = { reason ->
+                val expected = transportRef
+                val current = uhidTransport
+                if (expected == null || (current != null && current !== expected)) {
+                    Logger.log("Helper", "Abaikan notifikasi mati dari Helper lama/belum aktif: $reason")
+                    return@UhidHelperClient
+                }
                 handleTransportDisconnected("Helper", reason)
             }
         )
@@ -2018,7 +2025,13 @@ class ControllerInputDispatcher(private val appContext: Context) {
             client.close(sendShutdown = true)
             return null
         }
-        return HelperUhidTransport(client)
+        if (!client.isAlive()) {
+            val err = client.lastError.ifBlank { "Helper berhenti segera setelah siap" }
+            Logger.log("Helper", "Helper sudah mati sebelum dipakai: $err")
+            ControllerStateController.setHelperErrorMessage("Helper gagal dijalankan: $err")
+            return null
+        }
+        return HelperUhidTransport(client).also { transportRef = it }
     }
 
     private suspend fun bindUserServiceTransportWithTimeout(timeoutMs: Long): UserServiceUhidTransport? {

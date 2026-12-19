@@ -1,6 +1,8 @@
 package com.sanny.pointertest
 
 import android.content.Context
+import android.os.DeadObjectException
+import android.os.RemoteException
 import rikka.shizuku.Shizuku
 import java.io.BufferedOutputStream
 import java.io.BufferedReader
@@ -43,6 +45,15 @@ class UhidHelperClient(
     private val nextReqId = AtomicLong(1L)
     private val pendingResponses = ConcurrentHashMap<Long, CompletableFuture<HelperResponse>>()
     private val closedFlag = AtomicBoolean(false)
+    private val stdoutEofFlag = AtomicBoolean(false)
+    private val readyReceivedFlag = AtomicBoolean(false)
+    private val remoteDeadFlag = AtomicBoolean(false)
+
+    private data class ProcessStatus(
+        val isAlive: Boolean,
+        val exitLabel: String,
+        val remoteDead: Boolean = false
+    )
 
     private var process: Process? = null
     private var stdinStream: BufferedOutputStream? = null
@@ -71,9 +82,12 @@ class UhidHelperClient(
     fun start(): Boolean {
         var spawnedProc: Process? = null
         synchronized(lifecycleLock) {
-            if (isAlive()) return true
+            if (isAlive() && readyReceivedFlag.get()) return true
             cleanupProcessInternal(sendShutdown = false, notifyDeath = false)
             closedFlag.set(false)
+            stdoutEofFlag.set(false)
+            readyReceivedFlag.set(false)
+            remoteDeadFlag.set(false)
             lastError = ""
             lastStderrLines = ""
             firstStdoutLine = null
@@ -115,11 +129,15 @@ class UhidHelperClient(
             }
 
             spawnedProc = proc
-            val aliveNow = safeIsProcessAlive(proc)
-            val exitNow = readExitCodeSafely(proc, waitMs = 0L)
+            val statusNow = checkProcessStatus(
+                proc = proc,
+                waitMs = 0L,
+                ignoreClientFlags = true,
+                knownStdoutEof = false
+            )
             Logger.log(
                 LOG_TAG,
-                "Proses dibuat: prosesHidup=$aliveNow | exitCode=$exitNow | info=$proc"
+                "Proses dibuat: prosesHidup=${statusNow.isAlive} | exitCode=${statusNow.exitLabel} | info=$proc"
             )
 
             val ready = CompletableFuture<Boolean>()
@@ -154,10 +172,11 @@ class UhidHelperClient(
             readyFuture?.get(STARTUP_READY_TIMEOUT_MS, TimeUnit.MILLISECONDS) == true
         } catch (t: Throwable) {
             val stderrNote = lastStderrLines.ifBlank { "none" }
-            val alive = spawnedProc?.let { safeIsProcessAlive(it) } ?: false
-            val exitCode = spawnedProc?.let { readExitCodeSafely(it, waitMs = 100L) } ?: "?"
+            val status = spawnedProc?.let { checkProcessStatus(it, waitMs = 100L) }
+            val alive = status?.isAlive ?: false
+            val exitCode = status?.exitLabel ?: "?"
             lastError = "Helper gagal/timeout startup (${UhidCoreEngine.formatShortStackTrace(t)}) | " +
-                "prosesHidup=$alive | exitCode=$exitCode | " +
+                "prosesHidup=$alive | exitCode=$exitCode | stdoutEof=${stdoutEofFlag.get()} | " +
                 "firstStdout=${firstStdoutLine ?: "<tidak ada>"} | " +
                 "firstStderr=${firstStderrLine ?: "<tidak ada>"} | stderr=$stderrNote"
             false
@@ -167,11 +186,12 @@ class UhidHelperClient(
             try {
                 stderrThread?.join(200L)
             } catch (_: InterruptedException) {}
-            val aliveAfter = spawnedProc?.let { safeIsProcessAlive(it) } ?: false
-            val exitAfter = spawnedProc?.let { readExitCodeSafely(it, waitMs = 50L) } ?: "?"
+            val statusAfter = spawnedProc?.let { checkProcessStatus(it, waitMs = 50L) }
+            val aliveAfter = statusAfter?.isAlive ?: false
+            val exitAfter = statusAfter?.exitLabel ?: "?"
             if (lastError.isBlank()) {
                 lastError = "Helper gagal siap | prosesHidup=$aliveAfter | exitCode=$exitAfter | " +
-                    "stderr=${lastStderrLines.ifBlank { "none" }}"
+                    "stdoutEof=${stdoutEofFlag.get()} | stderr=${lastStderrLines.ifBlank { "none" }}"
             }
             Logger.log(
                 LOG_TAG,
@@ -186,7 +206,7 @@ class UhidHelperClient(
 
     fun isAlive(): Boolean {
         val proc = process ?: return false
-        if (closedFlag.get()) return false
+        if (closedFlag.get() || stdoutEofFlag.get() || remoteDeadFlag.get()) return false
         return safeIsProcessAlive(proc)
     }
 
@@ -306,33 +326,112 @@ class UhidHelperClient(
         }
     }
 
-    private fun safeIsProcessAlive(proc: Process): Boolean {
+    private fun isRemoteDeathException(t: Throwable): Boolean {
+        return t is DeadObjectException ||
+            t is RemoteException ||
+            t.cause is DeadObjectException ||
+            t.cause is RemoteException
+    }
+
+    private fun checkProcessStatus(
+        proc: Process,
+        waitMs: Long = 0L,
+        ignoreClientFlags: Boolean = false,
+        knownStdoutEof: Boolean? = null
+    ): ProcessStatus {
+        val isCurrent = proc === process
+        val stdoutEof = knownStdoutEof ?: (isCurrent && stdoutEofFlag.get())
+        if (!ignoreClientFlags && isCurrent && (closedFlag.get() || remoteDeadFlag.get())) {
+            val label = when {
+                closedFlag.get() -> "ditutup client"
+                else -> "mati (remote exception)"
+            }
+            return ProcessStatus(isAlive = false, exitLabel = label, remoteDead = remoteDeadFlag.get())
+        }
+
+        var waitFinished = false
+        if (waitMs > 0L) {
+            try {
+                waitFinished = proc.waitFor(waitMs, TimeUnit.MILLISECONDS)
+            } catch (_: IllegalArgumentException) {
+                // ShizukuRemoteProcess dapat melempar IllegalArgumentException pada waitFor/exitValue saat masih berjalan
+                waitFinished = false
+            } catch (t: Throwable) {
+                if (isRemoteDeathException(t)) {
+                    if (!ignoreClientFlags && isCurrent) {
+                        remoteDeadFlag.set(true)
+                    }
+                    return ProcessStatus(
+                        isAlive = false,
+                        exitLabel = "mati:${t.javaClass.simpleName}",
+                        remoteDead = true
+                    )
+                }
+                waitFinished = false
+            }
+        }
+
         return try {
-            proc.isAlive
-        } catch (_: Throwable) {
-            false
+            val code = proc.exitValue()
+            ProcessStatus(isAlive = false, exitLabel = code.toString())
+        } catch (_: IllegalThreadStateException) {
+            if (stdoutEof) {
+                ProcessStatus(isAlive = false, exitLabel = "masih berjalan (namun stdout EOF)")
+            } else {
+                ProcessStatus(isAlive = true, exitLabel = "masih berjalan")
+            }
+        } catch (_: IllegalArgumentException) {
+            // Pada ShizukuRemoteProcess di beberapa perangkat/versi, exitValue() melempar
+            // IllegalArgumentException saat proses masih jalan. Anggap hidup kecuali stdout
+            // sudah EOF atau waitFor singkat memastikan proses sudah selesai.
+            when {
+                stdoutEof -> ProcessStatus(
+                    isAlive = false,
+                    exitLabel = "tidak terbaca (IllegalArgumentException, stdout EOF)"
+                )
+                waitFinished -> ProcessStatus(
+                    isAlive = false,
+                    exitLabel = "selesai (exitValue IllegalArgumentException)"
+                )
+                else -> ProcessStatus(
+                    isAlive = true,
+                    exitLabel = "masih berjalan (exitValue IllegalArgumentException)"
+                )
+            }
+        } catch (t: Throwable) {
+            val remoteDead = isRemoteDeathException(t)
+            if (remoteDead && !ignoreClientFlags && isCurrent) {
+                remoteDeadFlag.set(true)
+            }
+            val label = if (remoteDead) {
+                "mati:${t.javaClass.simpleName}"
+            } else {
+                "err:${t.javaClass.simpleName}"
+            }
+            ProcessStatus(isAlive = false, exitLabel = label, remoteDead = remoteDead)
         }
     }
 
-    private fun readExitCodeSafely(proc: Process, waitMs: Long): String {
-        if (waitMs > 0L) {
-            try {
-                proc.waitFor(waitMs, TimeUnit.MILLISECONDS)
-            } catch (_: Throwable) {}
-        }
-        return try {
-            proc.exitValue().toString()
-        } catch (_: IllegalThreadStateException) {
-            "masih berjalan"
-        } catch (t: Throwable) {
-            "err:${t.javaClass.simpleName}"
-        }
+    private fun safeIsProcessAlive(
+        proc: Process,
+        ignoreClientFlags: Boolean = false
+    ): Boolean {
+        return checkProcessStatus(proc = proc, waitMs = 0L, ignoreClientFlags = ignoreClientFlags).isAlive
     }
 
     private fun sendCommand(cmdWithArgs: String, timeoutMs: Long = COMMAND_TIMEOUT_MS): HelperResponse? {
-        if (closedFlag.get() || !isAlive()) {
-            val procNote = process?.let { "prosesHidup=${safeIsProcessAlive(it)}, exit=${readExitCodeSafely(it, 0L)}" }
-                ?: "process=null"
+        val proc = process
+        val status = proc?.let { checkProcessStatus(it, waitMs = 0L) }
+        val trulyDead = closedFlag.get() ||
+            stdoutEofFlag.get() ||
+            remoteDeadFlag.get() ||
+            proc == null ||
+            status?.isAlive != true
+        if (trulyDead) {
+            val procNote = proc?.let {
+                val diagStatus = checkProcessStatus(it, waitMs = 50L)
+                "prosesHidup=${diagStatus.isAlive}, stdoutEof=${stdoutEofFlag.get()}, siap=${readyReceivedFlag.get()}, exit=${diagStatus.exitLabel}"
+            } ?: "process=null"
             lastError = "Perintah $cmdWithArgs dibatalkan: Helper tidak hidup ($procNote | lastErr=${lastError.ifBlank { "none" }})"
             Logger.log(LOG_TAG, lastError)
             return null
@@ -349,10 +448,12 @@ class UhidHelperClient(
             future.get(timeoutMs, TimeUnit.MILLISECONDS)
         } catch (t: Throwable) {
             pendingResponses.remove(id)
-            val procAlive = process?.let { safeIsProcessAlive(it) } ?: false
-            val exitCode = process?.let { readExitCodeSafely(it, 0L) } ?: "?"
+            val diagStatus = process?.let { checkProcessStatus(it, waitMs = 50L) }
+            val procAlive = diagStatus?.isAlive ?: false
+            val exitCode = diagStatus?.exitLabel ?: "?"
             lastError = "Timeout/error perintah ($cmdWithArgs): ${UhidCoreEngine.formatShortStackTrace(t)} | " +
-                "prosesHidup=$procAlive | exitCode=$exitCode | stderr=${lastStderrLines.ifBlank { "none" }}"
+                "prosesHidup=$procAlive | stdoutEof=${stdoutEofFlag.get()} | exitCode=$exitCode | " +
+                "stderr=${lastStderrLines.ifBlank { "none" }}"
             Logger.log(LOG_TAG, lastError)
             null
         }
@@ -371,6 +472,9 @@ class UhidHelperClient(
                 out.flush()
                 true
             } catch (t: Throwable) {
+                if (isRemoteDeathException(t)) {
+                    remoteDeadFlag.set(true)
+                }
                 lastError = "Gagal menulis ke stdin Helper: ${UhidCoreEngine.formatShortStackTrace(t)}"
                 Logger.log(LOG_TAG, lastError)
                 false
@@ -417,13 +521,22 @@ class UhidHelperClient(
                 Logger.log(LOG_TAG, "Error membaca stdout Helper: $trace")
             }
         } finally {
-            if (!closedFlag.get()) {
+            if (process === proc) {
+                stdoutEofFlag.set(true)
+            }
+            val wasIntentional = closedFlag.get()
+            if (!wasIntentional) {
                 try {
                     stderrThread?.join(250L)
                 } catch (_: InterruptedException) {}
             }
-            val exitCode = readExitCodeSafely(proc, waitMs = if (closedFlag.get()) 0L else 150L)
-            val aliveNow = safeIsProcessAlive(proc)
+            val status = checkProcessStatus(
+                proc = proc,
+                waitMs = if (wasIntentional) 0L else 150L,
+                knownStdoutEof = true
+            )
+            val exitCode = status.exitLabel
+            val aliveNow = status.isAlive
             if (!ready.isDone) {
                 val errSuffix = lastStderrLines.ifBlank { unexpectedReason ?: "stdout EOF" }
                 lastError = "Helper berhenti sebelum siap ($errSuffix) | prosesHidup=$aliveNow | exitCode=$exitCode"
@@ -431,7 +544,6 @@ class UhidHelperClient(
                 ready.complete(false)
             }
             failAllPending("Helper stdout berakhir (exitCode=$exitCode)")
-            val wasIntentional = closedFlag.get()
             if (!wasIntentional) {
                 val reason = buildString {
                     append("exitCode=").append(exitCode)
@@ -473,9 +585,13 @@ class UhidHelperClient(
             val pid = parts.getOrNull(2) ?: "?"
             val jniReady = parts.getOrNull(3) == "1"
             val jniDetail = parts.getOrNull(4) ?: ""
+            if (process === proc) {
+                readyReceivedFlag.set(true)
+            }
+            val status = checkProcessStatus(proc, waitMs = 0L, knownStdoutEof = false)
             Logger.log(
                 LOG_TAG,
-                "Helper siap (pid=$pid | prosesHidup=${safeIsProcessAlive(proc)} | jniTouchGrab=$jniReady | detail=$jniDetail)"
+                "Helper siap (pid=$pid | prosesHidup=${status.isAlive} | siap=true | exitCode=${status.exitLabel} | jniTouchGrab=$jniReady | detail=$jniDetail)"
             )
             ready.complete(true)
             return
@@ -628,7 +744,7 @@ class UhidHelperClient(
             try { proc.errorStream.close() } catch (_: Throwable) {}
             try { proc.destroy() } catch (_: Throwable) {}
             try {
-                if (proc.isAlive) {
+                if (safeIsProcessAlive(proc, ignoreClientFlags = true)) {
                     proc.destroyForcibly()
                 }
             } catch (_: Throwable) {}
